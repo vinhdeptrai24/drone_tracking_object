@@ -1,0 +1,252 @@
+"""Single-object tracking: OpenCV correlation trackers + optional YOLO re-detection.
+
+Design notes
+------------
+* CSRT is the default: noticeably more robust than KCF when the target scales or
+  rotates, and still fast enough at 640x480 on a Raspberry Pi 4/5 (~20-30 fps).
+* KCF/MIL are kept as lighter alternatives for weak hardware.
+* A tracker alone drifts and eventually fails; when it reports failure for
+  ``lost_after`` frames we mark the target LOST and (if a detector is loaded)
+  try to re-acquire automatically.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from enum import Enum
+from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+BBox = Tuple[int, int, int, int]  # x, y, w, h
+
+
+class TrackState(str, Enum):
+    IDLE = "IDLE"
+    TRACKING = "TRACKING"
+    LOST = "LOST"
+
+
+def _make_tracker(kind: str):
+    """Create an OpenCV tracker, tolerating the 4.x/5.x API split."""
+    kind = kind.lower()
+    factories = {
+        "csrt": ("TrackerCSRT_create", "TrackerCSRT"),
+        "kcf": ("TrackerKCF_create", "TrackerKCF"),
+        "mil": ("TrackerMIL_create", "TrackerMIL"),
+    }
+    if kind not in factories:
+        raise ValueError(f"unknown tracker {kind!r} (use csrt, kcf or mil)")
+
+    for base in ("", "legacy."):
+        for name in factories[kind]:
+            getter = getattr(cv2, f"{base}{name}", None) if base else getattr(cv2, name, None)
+            if getter is None:
+                continue
+            try:
+                return getter()
+            except Exception:
+                continue
+    raise RuntimeError(f"OpenCV build has no {kind} tracker")
+
+
+def clamp_bbox(bbox: BBox, width: int, height: int) -> BBox:
+    x, y, w, h = (int(round(v)) for v in bbox)
+    x = max(0, min(x, width - 2))
+    y = max(0, min(y, height - 2))
+    w = max(2, min(w, width - x))
+    h = max(2, min(h, height - y))
+    return x, y, w, h
+
+
+def select_roi_interactive(frame, window: str = "select target") -> BBox | None:
+    """Let the operator drag a box. Returns None if cancelled."""
+    roi = cv2.selectROI(window, frame, showCrosshair=True, fromCenter=False)
+    cv2.destroyWindow(window)
+    x, y, w, h = (int(v) for v in roi)
+    if w <= 1 or h <= 1:
+        return None
+    return clamp_bbox((x, y, w, h), frame.shape[1], frame.shape[0])
+
+
+class ObjectTracker:
+    def __init__(self, kind: str = "csrt", lost_after: int = 10) -> None:
+        self.kind = kind
+        self.lost_after = lost_after
+        self._tracker = None
+        self._bbox: BBox | None = None
+        self._misses = 0
+        self.state = TrackState.IDLE
+
+    # ------------------------------------------------------------------ api
+    def init(self, frame, bbox: BBox) -> None:
+        self._tracker = _make_tracker(self.kind)
+        self._bbox = clamp_bbox(bbox, frame.shape[1], frame.shape[0])
+        self._tracker.init(frame, self._bbox)
+        self._misses = 0
+        self.state = TrackState.TRACKING
+
+    def update(self, frame):
+        """Returns (state, bbox_or_None)."""
+        if self._tracker is None or self._bbox is None:
+            return TrackState.IDLE, None
+
+        ok, box = self._tracker.update(frame)
+        if ok:
+            self._bbox = clamp_bbox(tuple(box), frame.shape[1], frame.shape[0])
+            self._misses = 0
+            self.state = TrackState.TRACKING
+        else:
+            self._misses += 1
+            if self._misses >= self.lost_after:
+                self.state = TrackState.LOST
+        return self.state, (self._bbox if self.state is TrackState.TRACKING else None)
+
+    @property
+    def bbox(self) -> BBox | None:
+        return self._bbox
+
+    def reset(self) -> None:
+        self._tracker = None
+        self._bbox = None
+        self._misses = 0
+        self.state = TrackState.IDLE
+
+
+class YoloDetector:
+    """Optional detector used to acquire / re-acquire a target automatically.
+
+    Install with ``pip install ultralytics``. On the Pi consider exporting to
+    NCNN/ONNX (``yolo export format=ncnn``) and pointing ``model`` at it.
+    """
+
+    def __init__(
+        self,
+        model: str = "yolov8n.pt",
+        classes: tuple[str, ...] = ("person",),
+        conf: float = 0.35,
+        imgsz: int = 416,
+        device: str = "cpu",
+    ) -> None:
+        from ultralytics import YOLO  # imported lazily: never required for CSRT
+
+        self.model = YOLO(model)
+        self.names = self.model.names
+        self.wanted = {i for i, n in self.names.items() if n in classes}
+        if not self.wanted:
+            raise ValueError(f"no class in {classes} for model {model}")
+        self.conf = conf
+        self.imgsz = imgsz
+        self.device = device
+
+    def detect(self, frame) -> list[BBox]:
+        res = self.model.predict(
+            frame, conf=self.conf, imgsz=self.imgsz, device=self.device, verbose=False
+        )[0]
+        out: list[BBox] = []
+        if res.boxes is None:
+            return out
+        for box, cls in zip(res.boxes.xyxy.cpu().numpy(), res.boxes.cls.cpu().numpy()):
+            if int(cls) not in self.wanted:
+                continue
+            x1, y1, x2, y2 = box
+            out.append(clamp_bbox((x1, y1, x2 - x1, y2 - y1), frame.shape[1], frame.shape[0]))
+        return out
+
+    def largest(self, frame) -> BBox | None:
+        boxes = self.detect(frame)
+        if not boxes:
+            return None
+        return max(boxes, key=lambda b: b[2] * b[3])
+
+
+class AsyncDetector:
+    """Wraps YoloDetector and runs inference in a background thread.
+
+    The main loop calls ``submit(frame)`` every iteration — the call returns
+    instantly with the *previous* result while YOLO processes the new frame in
+    the background.  This keeps the display loop at full camera FPS instead of
+    being blocked by YOLO's ~70 ms inference time.
+
+    Usage::
+
+        adet = AsyncDetector(yolo_detector)
+        adet.start()
+        while True:
+            ok, frame = cam.read()
+            boxes = adet.submit(frame)   # never blocks
+            # boxes = last completed detection result
+        adet.stop()
+    """
+
+    def __init__(self, detector: "YoloDetector") -> None:
+        self._det = detector
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._pending: Optional[object] = None   # frame waiting to be processed
+        self._result: List[BBox] = []
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        self._running = True
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._running = False
+            self._cond.notify_all()
+        if self._thread:
+            self._thread.join(timeout=2.0)
+
+    def submit(self, frame) -> List[BBox]:
+        """Submit a new frame for detection; return the last completed result immediately."""
+        with self._cond:
+            self._pending = frame.copy()
+            self._cond.notify_all()
+            return list(self._result)
+
+    def latest(self) -> List[BBox]:
+        """Return the last completed detection result without submitting a new frame."""
+        with self._lock:
+            return list(self._result)
+
+    def _worker(self) -> None:
+        while True:
+            with self._cond:
+                while self._pending is None and self._running:
+                    self._cond.wait()
+                if not self._running:
+                    break
+                frame = self._pending
+                self._pending = None
+            # run YOLO outside the lock so submit() never waits for it
+            boxes = self._det.detect(frame)
+            with self._lock:
+                self._result = boxes
+
+
+def bbox_center(bbox: BBox) -> tuple[float, float]:
+    x, y, w, h = bbox
+    return x + w / 2.0, y + h / 2.0
+
+
+def draw_bbox(frame, bbox: BBox, colour=(0, 220, 0), label: str | None = None) -> None:
+    x, y, w, h = bbox
+    cv2.rectangle(frame, (x, y), (x + w, y + h), colour, 2)
+    if label:
+        ty = max(14, y - 6)
+        cv2.putText(frame, label, (x, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, 1, cv2.LINE_AA)
+
+
+def frame_center(frame) -> tuple[float, float]:
+    h, w = frame.shape[:2]
+    return w / 2.0, h / 2.0
+
+
+def diagonal(frame) -> float:
+    h, w = frame.shape[:2]
+    return float(np.hypot(w, h))

@@ -1,0 +1,10 @@
+# Required
+opencv-contrib-python>=4.5   # contrib needed for CSRT tracker
+numpy>=1.21
+scipy>=1.9                    # Hungarian algorithm (linear_sum_assignment)
+
+# Detection + identity guard (pulls torch, ~1-2 GB)
+ultralytics>=8.0
+
+# MAVLink guidance output
+pymavlink>=2.4
