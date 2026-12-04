@@ -185,6 +185,8 @@ def parse_args(argv=None):
                      help="e.g. /dev/ttyACM0, udp:127.0.0.1:14550")
     out.add_argument("--enable-control", action="store_true",
                      help="actually transmit commands")
+    out.add_argument("--bypass-arm-check", action="store_true",
+                     help="skip GUIDED+armed check — for simulator testing only")
     return p.parse_args(argv)
 
 
@@ -306,7 +308,8 @@ def main(argv=None) -> int:
 
     link = None
     if args.mavlink:
-        link = MavlinkLink(args.mavlink, dry_run=not args.enable_control).connect()
+        link = MavlinkLink(args.mavlink, dry_run=not args.enable_control,
+                           bypass_checks=args.bypass_arm_check).connect()
         print(f"mavlink: {args.mavlink}  control={'ENABLED' if args.enable_control else 'dry-run'}")
 
     rec = Recorder(args.record, write_video=not args.no_video) if args.record else None
