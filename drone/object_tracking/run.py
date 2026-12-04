@@ -98,6 +98,25 @@ def _point_in_bbox(px: int, py: int, bbox) -> bool:
     return bx <= px <= bx + bw and by <= py <= by + bh
 
 
+def _best_yolo_box(tracker_box, yolo_dets, min_iou: float = 0.2):
+    """Return the YOLO detection box that best overlaps tracker_box, or None."""
+    if not yolo_dets or tracker_box is None:
+        return None
+    tx, ty, tw, th = tracker_box
+    best_iou, best_box = 0.0, None
+    for dx, dy, dw, dh in yolo_dets:
+        ix1, iy1 = max(tx, dx), max(ty, dy)
+        ix2, iy2 = min(tx + tw, dx + dw), min(ty + th, dy + dh)
+        if ix2 <= ix1 or iy2 <= iy1:
+            continue
+        inter = (ix2 - ix1) * (iy2 - iy1)
+        union = tw * th + dw * dh - inter
+        iou = inter / union if union > 0 else 0.0
+        if iou > best_iou:
+            best_iou, best_box = iou, (dx, dy, dw, dh)
+    return best_box if best_iou >= min_iou else None
+
+
 # ──────────────────────────────────────────────────────────────── arg parse ──
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="single-object tracker")
@@ -121,7 +140,7 @@ def parse_args(argv=None):
     trk.add_argument("--model", default="yolov8n.pt")
     trk.add_argument("--classes", default="person")
     trk.add_argument("--conf", type=float, default=0.35)
-    trk.add_argument("--imgsz", type=int, default=416)
+    trk.add_argument("--imgsz", type=int, default=320)
     trk.add_argument("--lost-after", type=int, default=10,
                      help="frames without update before LOST")
     trk.add_argument("--track-scale", type=float, default=1.0,
@@ -459,6 +478,10 @@ def main(argv=None) -> int:
                 continue
 
             # ── TRACKING MODE ──────────────────────────────────────────────
+            # Keep YOLO detections fresh (async, non-blocking)
+            if detector is not None:
+                detector.submit(frame)
+
             state, box = tracker.update(small)
             if box is not None and scale != 1.0:
                 box = _scale_box(box, 1.0 / scale)
@@ -536,11 +559,19 @@ def main(argv=None) -> int:
                     colour = (0, 165, 255)   # orange = uncertain
                 elif guard_note == "CORRECTED":
                     colour = (255, 0, 255)   # magenta = just corrected
-                draw_bbox(vis, guidance_box, colour,
+
+                # Prefer YOLO box for display (tighter); fall back to tracker box
+                display_box = guidance_box
+                if detector is not None and state is TrackState.TRACKING:
+                    yolo_match = _best_yolo_box(guidance_box, detector.latest())
+                    if yolo_match is not None:
+                        display_box = yolo_match
+
+                draw_bbox(vis, display_box, colour,
                           f"{state.value} {err.cx:.0f},{err.cy:.0f}")
-                # faint gray = raw CSRT box (shows Kalman smoothing effect)
-                if kf is not None and not args.no_kalman and box is not None and box != guidance_box:
-                    draw_bbox(vis, box, (80, 80, 80))
+                # faint gray = raw tracker box for reference
+                if display_box != guidance_box:
+                    draw_bbox(vis, guidance_box, (80, 80, 80))
             kalman_vel = kf.velocity if (kf is not None and not args.no_kalman) else None
             hud(vis, state, err, cmd, fps_ema, args.tracker, bool(args.record),
                 guard_note=guard_note, kalman_vel=kalman_vel)
