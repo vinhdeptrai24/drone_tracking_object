@@ -98,6 +98,12 @@ def _point_in_bbox(px: int, py: int, bbox) -> bool:
     return bx <= px <= bx + bw and by <= py <= by + bh
 
 
+def _norm_to_pixel(xn: float, yn: float, frame) -> tuple[int, int]:
+    """Convert normalised [0,1] streamer click to pixel coordinates."""
+    h, w = frame.shape[:2]
+    return int(xn * w), int(yn * h)
+
+
 def _best_yolo_box(tracker_box, yolo_dets, min_iou: float = 0.2):
     """Return the YOLO detection box that best overlaps tracker_box, or None."""
     if not yolo_dets or tracker_box is None:
@@ -423,6 +429,9 @@ def main(argv=None) -> int:
 
             # ── BROWSE MODE ────────────────────────────────────────────────
             if browse_mode and detector is not None:
+                if streamer:
+                    streamer.set_status("BROWSE", fps_ema)
+
                 # submit() returns last result instantly and queues new inference
                 cached_detections = detector.submit(frame)
 
@@ -430,8 +439,12 @@ def main(argv=None) -> int:
                 for i, det_box in enumerate(cached_detections):
                     draw_bbox(vis, det_box, (0, 220, 0), f"person {i+1}")
 
-                # check for click → select target
+                # check for click → select target (mouse or streamer)
                 click = _consume_click()
+                if click is None and streamer:
+                    raw = streamer.get_click()
+                    if raw is not None:
+                        click = _norm_to_pixel(raw[0], raw[1], frame)
                 if click is not None:
                     cx, cy = click
                     hit = None
@@ -442,6 +455,7 @@ def main(argv=None) -> int:
                     if hit is not None:
                         tracker.init(small, _scale_box(hit, scale))
                         browse_mode = False
+                        guidance.set_target_reference(hit, frame)
                         if guard:
                             guard.register(frame, hit)
                         if not args.no_kalman:
@@ -580,6 +594,10 @@ def main(argv=None) -> int:
                 guard_note=guard_note, kalman_vel=kalman_vel)
 
             if streamer:
+                streamer.set_status(
+                    guard_note if guard_note and guard_note not in ("skip", "not registered", "CONFIRMED") else state.value,
+                    fps_ema,
+                )
                 streamer.push(vis)
             if args.record:
                 rec.log(FrameRecord(
@@ -599,9 +617,9 @@ def main(argv=None) -> int:
                 if key == ord("p"):
                     paused = not paused
                 elif key == ord("r"):
-                    # reset → back to browse if detector available, else idle
                     tracker.reset()
                     kf = None
+                    guidance.reset()
                     if guard:
                         guard.reset()
                     if detector is not None:
@@ -617,6 +635,7 @@ def main(argv=None) -> int:
                     new = _select_roi(frame)
                     if new:
                         tracker.init(small, _scale_box(new, scale))
+                        guidance.set_target_reference(new, frame)
                         if guard:
                             guard.register(frame, new)
                         if not args.no_kalman:
@@ -629,15 +648,31 @@ def main(argv=None) -> int:
                     found = max(boxes, key=lambda b: b[2] * b[3]) if boxes else None
                     if found:
                         tracker.init(small, _scale_box(found, scale))
+                        guidance.set_target_reference(found, frame)
                         if not args.no_kalman:
                             kf = KalmanBoxTracker(found, dt=1.0 / max(1, args.fps))
                             last_wh = (found[2], found[3])
 
-            # check for click in tracking mode → switch target
-            if gui_ok and detector is not None:
-                click = _consume_click()
+            # check for click in tracking mode → switch target (mouse or streamer)
+            # also check streamer reset button
+            if streamer and streamer.check_reset():
+                tracker.reset()
+                kf = None
+                guidance.reset()
+                if guard:
+                    guard.reset()
+                if detector is not None:
+                    browse_mode = True
+                    cached_detections = []
+                    print("reset (streamer) — back to browse mode")
+
+            if detector is not None:
+                click = _consume_click() if gui_ok else None
+                if click is None and streamer:
+                    raw = streamer.get_click()
+                    if raw is not None:
+                        click = _norm_to_pixel(raw[0], raw[1], frame)
                 if click is not None:
-                    # re-detect and pick the box the user clicked
                     dets = detector.latest()
                     hit = None
                     for det_box in dets:
@@ -646,16 +681,17 @@ def main(argv=None) -> int:
                             break
                     if hit is not None:
                         tracker.init(small, _scale_box(hit, scale))
+                        guidance.set_target_reference(hit, frame)
                         if guard:
                             guard.register(frame, hit)
                         if not args.no_kalman:
                             kf = KalmanBoxTracker(hit, dt=1.0 / max(1, args.fps))
                             last_wh = (hit[2], hit[3])
                         print(f"switched target to {hit}")
-                    else:
-                        # click on empty → reset to browse
+                    elif gui_ok:
                         tracker.reset()
                         kf = None
+                        guidance.reset()
                         if guard:
                             guard.reset()
                         browse_mode = True

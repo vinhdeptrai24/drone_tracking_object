@@ -11,11 +11,20 @@ Two levels of output:
 Keeping the controller trivially simple is deliberate: for a first working
 system a P controller with rate limits is much easier to validate (and defend
 in a thesis) than anything adaptive.
+
+Forward/backward distance estimation
+-------------------------------------
+Without a depth sensor, apparent box height relative to frame height is used
+as a distance proxy.  The desired_height_frac is set once when the operator
+selects the target (via ``set_target_reference``), locking in the selection
+distance as the goal.  An EMA filter smooths the raw size measurement to
+prevent oscillation.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Optional
 
 from .objecttracker import BBox, bbox_center, frame_center
 
@@ -26,9 +35,11 @@ class GuidanceConfig:
     yaw_gain: float = 45.0          # deg/s of yaw per unit normalised error
     max_yaw_rate: float = 30.0      # deg/s, hard limit
     forward_gain: float = 0.8       # m/s per unit size error
-    max_forward: float = 0.6        # m/s
+    max_forward: float = 0.3        # m/s
     desired_height_frac: float = 0.30   # target bbox height / frame height
     invert_yaw: bool = False        # flip if your camera/airframe needs it
+    size_ema_alpha: float = 0.15    # EMA smoothing for size_frac (lower = smoother)
+    fwd_deadband: float = 0.05      # size error deadband before commanding forward
 
 
 @dataclass
@@ -37,7 +48,7 @@ class TargetError:
     err_y: float          # -1 (top) .. +1 (bottom)
     cx: float
     cy: float
-    size_frac: float      # bbox height as a fraction of frame height
+    size_frac: float      # bbox height as a fraction of frame height (smoothed)
     active: bool          # outside dead-band?
 
 
@@ -52,6 +63,27 @@ class ControlCommand:
 class Guidance:
     def __init__(self, cfg: GuidanceConfig | None = None) -> None:
         self.cfg = cfg or GuidanceConfig()
+        self._desired_frac: float = self.cfg.desired_height_frac
+        self._size_ema: Optional[float] = None   # smoothed size, init on first obs
+
+    def set_target_reference(self, bbox: BBox, frame) -> None:
+        """Call once when the operator selects a new target.
+
+        Records the apparent box height at selection time as the desired
+        distance reference, so the drone holds that distance regardless of
+        how close or far the selection was made.
+        """
+        h = frame.shape[0]
+        frac = bbox[3] / float(h)
+        # Clamp to a sensible range so an accidental close/far click doesn't
+        # lock in an impossible setpoint.
+        self._desired_frac = max(0.10, min(0.80, frac))
+        self._size_ema = frac  # seed the EMA filter at the initial observation
+
+    def reset(self) -> None:
+        """Call when the tracker resets to browse mode."""
+        self._desired_frac = self.cfg.desired_height_frac
+        self._size_ema = None
 
     def error(self, bbox: BBox | None, frame) -> TargetError:
         h, w = frame.shape[:2]
@@ -62,7 +94,16 @@ class Guidance:
         cx, cy = bbox_center(bbox)
         err_x = (cx - fcx) / (w / 2.0)
         err_y = (cy - fcy) / (h / 2.0)
-        size_frac = bbox[3] / float(h)
+
+        raw_frac = bbox[3] / float(h)
+        # EMA smoothing: seed on first observation
+        if self._size_ema is None:
+            self._size_ema = raw_frac
+        else:
+            a = self.cfg.size_ema_alpha
+            self._size_ema = a * raw_frac + (1 - a) * self._size_ema
+        size_frac = self._size_ema
+
         active = abs(err_x) > self.cfg.deadband or abs(err_y) > self.cfg.deadband
         return TargetError(err_x, err_y, cx, cy, size_frac, active)
 
@@ -76,10 +117,10 @@ class Guidance:
             yaw = -yaw
         yaw = max(-self.cfg.max_yaw_rate, min(self.cfg.max_yaw_rate, yaw))
 
-        # Distance hold: too small on screen -> move forward.
-        size_err = self.cfg.desired_height_frac - err.size_frac
+        # Distance hold using reference size captured at selection time.
+        size_err = self._desired_frac - err.size_frac
         fwd = 0.0
-        if abs(size_err) > 0.05:
+        if abs(size_err) > self.cfg.fwd_deadband:
             fwd = self.cfg.forward_gain * size_err
         fwd = max(-self.cfg.max_forward, min(self.cfg.max_forward, fwd))
 
