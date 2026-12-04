@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple  # noqa: F401 (Tuple used in annotation)
 
 import cv2
 import numpy as np
@@ -144,28 +144,38 @@ class IdentityGuard:
     """
     Parameters
     ----------
-    check_every   : run verification every N frames (default 5).
-    iou_thresh    : minimum IoU to consider CSRT box "on" a detection (0.3).
-    appear_thresh : minimum appearance similarity to call it our target (0.45).
-    patience      : UNCERTAIN checks before declaring LOST (default 6).
-    alpha         : weight of IoU in cost matrix (0.5 = equal IoU + appearance).
+    check_every      : run verification every N frames (default 2).
+    iou_thresh       : minimum IoU to consider CSRT box "on" a detection (0.3).
+    appear_thresh    : minimum appearance similarity to call it our target (0.45).
+    correction_thresh: higher bar required to actually correct to a different box (0.62).
+    appear_margin    : min gap between best and 2nd-best similarity to allow correction (0.08).
+    patience         : UNCERTAIN checks before declaring LOST (default 6).
+    alpha            : weight of IoU in cost matrix (0.5 = equal IoU + appearance).
+    hist_lr          : learning rate for slowly updating the reference histogram (0.05).
     """
 
     def __init__(
         self,
-        check_every:   int   = 5,
-        iou_thresh:    float = 0.30,
-        appear_thresh: float = 0.45,
-        patience:      int   = 6,
-        alpha:         float = 0.5,
+        check_every:       int   = 2,
+        iou_thresh:        float = 0.30,
+        appear_thresh:     float = 0.45,
+        correction_thresh: float = 0.62,
+        appear_margin:     float = 0.08,
+        patience:          int   = 6,
+        alpha:             float = 0.5,
+        hist_lr:           float = 0.05,
     ) -> None:
-        self.check_every   = check_every
-        self.iou_thresh    = iou_thresh
-        self.appear_thresh = appear_thresh
-        self.patience      = patience
-        self.alpha         = alpha
+        self.check_every       = check_every
+        self.iou_thresh        = iou_thresh
+        self.appear_thresh     = appear_thresh
+        self.correction_thresh = correction_thresh
+        self.appear_margin     = appear_margin
+        self.patience          = patience
+        self.alpha             = alpha
+        self.hist_lr           = hist_lr
 
         self._ref_hist:        Optional[np.ndarray] = None
+        self._ref_wh:          Tuple[int, int]      = (80, 180)
         self._last_good_box:   Optional[BBox]       = None
         self._uncertain_count: int                  = 0
         self._frame_counter:   int                  = 0
@@ -174,6 +184,7 @@ class IdentityGuard:
     def register(self, frame, bbox: BBox) -> None:
         """Call once when the operator selects a new target."""
         self._ref_hist        = _color_hist(frame, bbox)
+        self._ref_wh          = (max(1, bbox[2]), max(1, bbox[3]))
         self._last_good_box   = bbox
         self._uncertain_count = 0
         self._frame_counter   = 0
@@ -181,6 +192,7 @@ class IdentityGuard:
     def reset(self) -> None:
         """Call when the tracker is reset (operator presses r / browse mode)."""
         self._ref_hist        = None
+        self._ref_wh          = (80, 180)
         self._last_good_box   = None
         self._uncertain_count = 0
         self._frame_counter   = 0
@@ -235,14 +247,17 @@ class IdentityGuard:
         if iou_val >= self.iou_thresh and appear_val >= self.appear_thresh:
             self._last_good_box   = assigned_det
             self._uncertain_count = 0
+            # Slowly update reference as lighting/pose changes
+            new_hist = _color_hist(frame, assigned_det)
+            blended  = (1 - self.hist_lr) * self._ref_hist + self.hist_lr * new_hist
+            norm     = np.linalg.norm(blended)
+            self._ref_hist = blended / norm if norm > 0 else blended
             return GuardResult(
                 GuardStatus.CONFIRMED, None, appear_val,
                 f"hungarian→det[{best_j}] iou={iou_val:.2f} sim={appear_val:.2f}",
             )
 
-        # ── Case B: CSRT drifted — Hungarian found real target elsewhere ──
-        # Find the detection most similar to our reference histogram
-        # (regardless of CSRT box position).
+        # ── Case B: CSRT drifted — find real target among all detections ──
         appear_scores = [
             _hist_sim(self._ref_hist, _color_hist(frame, d))
             for d in detections
@@ -250,23 +265,43 @@ class IdentityGuard:
         best_appear_j   = int(np.argmax(appear_scores))
         best_appear_val = appear_scores[best_appear_j]
 
-        if best_appear_val >= self.appear_thresh:
-            correct_box           = detections[best_appear_j]
-            self._last_good_box   = correct_box
-            self._uncertain_count = 0
-            note = (
-                f"drift corrected via hungarian: assigned_iou={iou_val:.2f} "
-                f"assigned_sim={appear_val:.2f} → "
-                f"correct det[{best_appear_j}] sim={best_appear_val:.2f}"
+        # Require a higher bar to actually correct to a different box, to avoid
+        # jumping to a nearby person with similar appearance.
+        if best_appear_val < self.correction_thresh:
+            return self._uncertain(
+                f"sim={best_appear_val:.2f} < correction_thresh={self.correction_thresh:.2f}"
             )
-            return GuardResult(GuardStatus.CORRECTED, correct_box,
-                               best_appear_val, note)
+
+        # If multiple people detected, the best must be clearly dominant.
+        if len(appear_scores) > 1:
+            sorted_scores = sorted(appear_scores, reverse=True)
+            margin = sorted_scores[0] - sorted_scores[1]
+            if margin < self.appear_margin:
+                return self._uncertain(
+                    f"ambiguous: best={sorted_scores[0]:.2f} 2nd={sorted_scores[1]:.2f}"
+                )
+
+        # Size consistency: corrected box should not be wildly different in size.
+        correct_box = detections[best_appear_j]
+        ref_area    = self._ref_wh[0] * self._ref_wh[1]
+        det_area    = correct_box[2] * correct_box[3]
+        if not (0.2 <= det_area / ref_area <= 5.0):
+            return self._uncertain(
+                f"size mismatch: det_area={det_area} ref_area={ref_area}"
+            )
+
+        self._last_good_box   = correct_box
+        self._uncertain_count = 0
+        note = (
+            f"drift corrected via hungarian: assigned_iou={iou_val:.2f} "
+            f"assigned_sim={appear_val:.2f} → "
+            f"correct det[{best_appear_j}] sim={best_appear_val:.2f}"
+        )
+        return GuardResult(GuardStatus.CORRECTED, correct_box,
+                           best_appear_val, note)
 
         # ── Case C: nothing matches ────────────────────────────────────────
-        return self._uncertain(
-            f"no match (hungarian_score={best_score:.2f} "
-            f"best_sim={best_appear_val:.2f})"
-        )
+        # (unreachable: all paths above already return)
 
     @property
     def last_good_box(self) -> Optional[BBox]:

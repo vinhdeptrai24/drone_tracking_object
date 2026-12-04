@@ -165,8 +165,8 @@ def parse_args(argv=None):
     guard = p.add_argument_group("identity guard")
     guard.add_argument("--identity-guard", action="store_true",
                        help="prevent tracker drifting to wrong person (needs --detector yolo)")
-    guard.add_argument("--guard-check-every", type=int, default=5,
-                       help="verify identity every N frames (default 5)")
+    guard.add_argument("--guard-check-every", type=int, default=2,
+                       help="verify identity every N frames (default 2)")
     guard.add_argument("--guard-iou-thresh", type=float, default=0.30,
                        help="min IoU to consider CSRT box on a detection (default 0.30)")
     guard.add_argument("--guard-appear-thresh", type=float, default=0.45,
@@ -329,7 +329,7 @@ def main(argv=None) -> int:
             )
             print(f"identity guard: ON  (check_every={args.guard_check_every} "
                   f"iou={args.guard_iou_thresh} appear={args.guard_appear_thresh} "
-                  f"patience={args.guard_patience})")
+                  f"patience={args.guard_patience} correction=0.62 margin=0.08)")
 
     # ── MJPEG streamer (optional) ──────────────────────────────────────────
     streamer = None
