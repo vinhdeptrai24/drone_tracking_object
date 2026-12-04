@@ -82,6 +82,26 @@ def _hist_sim(h1: np.ndarray, h2: np.ndarray) -> float:
     return float(1.0 - dist)
 
 
+def _detections_overlapping(detections: List[BBox], overlap_thresh: float = 0.15) -> bool:
+    """Return True if any two detected boxes overlap — signals crossing/occlusion."""
+    for i in range(len(detections)):
+        for j in range(i + 1, len(detections)):
+            if _iou(detections[i], detections[j]) > overlap_thresh:
+                return True
+    return False
+
+
+def _proximity_score(box_a: BBox, box_b: BBox, frame_w: int, frame_h: int) -> float:
+    """1.0 when centres coincide, 0.0 when at opposite corners."""
+    ax = box_a[0] + box_a[2] / 2
+    ay = box_a[1] + box_a[3] / 2
+    bx = box_b[0] + box_b[2] / 2
+    by = box_b[1] + box_b[3] / 2
+    dist = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+    diag = (frame_w ** 2 + frame_h ** 2) ** 0.5
+    return max(0.0, 1.0 - dist / diag)
+
+
 def _build_cost_matrix(
     tracks: List[BBox],
     detections: List[BBox],
@@ -144,41 +164,56 @@ class IdentityGuard:
     """
     Parameters
     ----------
-    check_every      : run verification every N frames (default 2).
-    iou_thresh       : minimum IoU to consider CSRT box "on" a detection (0.3).
-    appear_thresh    : minimum appearance similarity to call it our target (0.45).
-    correction_thresh: higher bar required to actually correct to a different box (0.62).
-    appear_margin    : min gap between best and 2nd-best similarity to allow correction (0.08).
-    patience         : UNCERTAIN checks before declaring LOST (default 6).
-    alpha            : weight of IoU in cost matrix (0.5 = equal IoU + appearance).
-    hist_lr          : learning rate for slowly updating the reference histogram (0.05).
+    check_every           : run verification every N frames (default 2).
+    iou_thresh            : minimum IoU to consider CSRT box "on" a detection (0.3).
+    appear_thresh         : minimum appearance similarity to call it our target (0.45).
+    correction_thresh     : higher bar required to actually correct to a different box (0.62).
+    appear_margin         : min gap between best and 2nd-best similarity to allow correction (0.08).
+    patience              : UNCERTAIN checks before declaring LOST (default 6).
+    alpha                 : weight of IoU in cost matrix (0.5 = equal IoU + appearance).
+    hist_lr               : learning rate for slowly updating the reference histogram (0.05).
+    occlusion_overlap     : IoU between two detections that flags crossing/occlusion (0.15).
+    occlusion_patience    : separate patience counter used only during active crossing (20).
+    post_occlusion_frames : extra-strict margin check for N frames after occlusion clears (6).
+    proximity_weight      : weight of spatial proximity in re-ID after occlusion (0.3).
     """
 
     def __init__(
         self,
-        check_every:       int   = 2,
-        iou_thresh:        float = 0.30,
-        appear_thresh:     float = 0.45,
-        correction_thresh: float = 0.62,
-        appear_margin:     float = 0.08,
-        patience:          int   = 6,
-        alpha:             float = 0.5,
-        hist_lr:           float = 0.05,
+        check_every:           int   = 2,
+        iou_thresh:            float = 0.20,
+        appear_thresh:         float = 0.45,
+        correction_thresh:     float = 0.55,
+        appear_margin:         float = 0.08,
+        patience:              int   = 10,
+        alpha:                 float = 0.5,
+        hist_lr:               float = 0.05,
+        occlusion_overlap:     float = 0.15,
+        occlusion_patience:    int   = 20,
+        post_occlusion_frames: int   = 6,
+        proximity_weight:      float = 0.30,
     ) -> None:
-        self.check_every       = check_every
-        self.iou_thresh        = iou_thresh
-        self.appear_thresh     = appear_thresh
-        self.correction_thresh = correction_thresh
-        self.appear_margin     = appear_margin
-        self.patience          = patience
-        self.alpha             = alpha
-        self.hist_lr           = hist_lr
+        self.check_every           = check_every
+        self.iou_thresh            = iou_thresh
+        self.appear_thresh         = appear_thresh
+        self.correction_thresh     = correction_thresh
+        self.appear_margin         = appear_margin
+        self.patience              = patience
+        self.alpha                 = alpha
+        self.hist_lr               = hist_lr
+        self.occlusion_overlap     = occlusion_overlap
+        self.occlusion_patience    = occlusion_patience
+        self.post_occlusion_frames = post_occlusion_frames
+        self.proximity_weight      = proximity_weight
 
-        self._ref_hist:        Optional[np.ndarray] = None
-        self._ref_wh:          Tuple[int, int]      = (80, 180)
-        self._last_good_box:   Optional[BBox]       = None
-        self._uncertain_count: int                  = 0
-        self._frame_counter:   int                  = 0
+        self._ref_hist:          Optional[np.ndarray] = None
+        self._ref_wh:            Tuple[int, int]      = (80, 180)
+        self._last_good_box:     Optional[BBox]       = None
+        self._uncertain_count:   int                  = 0
+        self._occlusion_count:   int                  = 0
+        self._frame_counter:     int                  = 0
+        self._occlusion_active:  bool                 = False
+        self._post_occ_counter:  int                  = 0
 
     # ---------------------------------------------------------------- public
     def register(self, frame, bbox: BBox) -> None:
@@ -191,11 +226,14 @@ class IdentityGuard:
 
     def reset(self) -> None:
         """Call when the tracker is reset (operator presses r / browse mode)."""
-        self._ref_hist        = None
-        self._ref_wh          = (80, 180)
-        self._last_good_box   = None
-        self._uncertain_count = 0
-        self._frame_counter   = 0
+        self._ref_hist         = None
+        self._ref_wh           = (80, 180)
+        self._last_good_box    = None
+        self._uncertain_count  = 0
+        self._occlusion_count  = 0
+        self._frame_counter    = 0
+        self._occlusion_active = False
+        self._post_occ_counter = 0
 
     def verify(
         self,
@@ -221,7 +259,34 @@ class IdentityGuard:
             return GuardResult(GuardStatus.CONFIRMED, None, 1.0, "skip")
 
         if not detections:
+            self._occlusion_active = False
             return self._uncertain("no detections")
+
+        # ── Occlusion detection: freeze corrections while people are crossing ─
+        crossing = len(detections) > 1 and _detections_overlapping(
+            detections, self.occlusion_overlap
+        )
+        if crossing:
+            self._occlusion_active = True
+            self._occlusion_count += 1
+            if self._occlusion_count >= self.occlusion_patience:
+                # Crossed for too long — give up only on the occlusion counter
+                self._occlusion_count = 0
+                self._occlusion_active = False
+                return self._uncertain("occlusion too long, resetting occlusion counter")
+            # Don't burn normal patience during crossing; return UNCERTAIN directly
+            return GuardResult(
+                GuardStatus.UNCERTAIN, None, 0.0,
+                f"occlusion ({self._occlusion_count}/{self.occlusion_patience}): "
+                "detections overlap, freeze correction",
+            )
+        elif self._occlusion_active:
+            # People just separated — start post-occlusion cooldown
+            self._occlusion_active = False
+            self._occlusion_count  = 0
+            self._post_occ_counter = self.post_occlusion_frames
+        if self._post_occ_counter > 0:
+            self._post_occ_counter -= 1
 
         # ── Hungarian assignment ───────────────────────────────────────────
         # Single track (csrt_box) vs N detections.
@@ -258,27 +323,48 @@ class IdentityGuard:
             )
 
         # ── Case B: CSRT drifted — find real target among all detections ──
+        fh, fw = frame.shape[:2]
+        ref_box = self._last_good_box or csrt_box
+
         appear_scores = [
             _hist_sim(self._ref_hist, _color_hist(frame, d))
             for d in detections
         ]
-        best_appear_j   = int(np.argmax(appear_scores))
-        best_appear_val = appear_scores[best_appear_j]
 
-        # Require a higher bar to actually correct to a different box, to avoid
-        # jumping to a nearby person with similar appearance.
+        # During post-occlusion cooldown, blend appearance with proximity to
+        # last-known position so we pick the person who exited where target was.
+        if self._post_occ_counter > 0 and ref_box is not None:
+            prox_scores = [_proximity_score(ref_box, d, fw, fh) for d in detections]
+            w_ap = 1.0 - self.proximity_weight
+            combined_scores = [
+                w_ap * ap + self.proximity_weight * pr
+                for ap, pr in zip(appear_scores, prox_scores)
+            ]
+            best_appear_j   = int(np.argmax(combined_scores))
+            best_appear_val = appear_scores[best_appear_j]
+        else:
+            best_appear_j   = int(np.argmax(appear_scores))
+            best_appear_val = appear_scores[best_appear_j]
+
+        # Require a higher bar to actually correct to a different box.
         if best_appear_val < self.correction_thresh:
             return self._uncertain(
                 f"sim={best_appear_val:.2f} < correction_thresh={self.correction_thresh:.2f}"
             )
 
+        # During and right after occlusion, require a larger appearance margin.
+        effective_margin = (
+            self.appear_margin * 2.0 if self._post_occ_counter > 0
+            else self.appear_margin
+        )
         # If multiple people detected, the best must be clearly dominant.
         if len(appear_scores) > 1:
             sorted_scores = sorted(appear_scores, reverse=True)
             margin = sorted_scores[0] - sorted_scores[1]
-            if margin < self.appear_margin:
+            if margin < effective_margin:
                 return self._uncertain(
-                    f"ambiguous: best={sorted_scores[0]:.2f} 2nd={sorted_scores[1]:.2f}"
+                    f"ambiguous (post-occ={self._post_occ_counter}): "
+                    f"best={sorted_scores[0]:.2f} 2nd={sorted_scores[1]:.2f}"
                 )
 
         # Size consistency: corrected box should not be wildly different in size.
