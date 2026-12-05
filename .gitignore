@@ -39,3 +39,14 @@ Thumbs.db
 # Video/image outputs
 *.mp4
 *.avi
+
+# Runtime outputs (historical, already-tracked evidence stays tracked)
+drone/object_tracking/runs/**/track-*.csv
+drone/object_tracking/runs/**/*.mp4
+drone/object_tracking/runs/**/*.avi
+drone/object_tracking/runs/logs/*.BIN
+drone/object_tracking/runs/logs/*.bin
+
+# Test / tooling caches
+.pytest_cache/
+.ruff_cache/

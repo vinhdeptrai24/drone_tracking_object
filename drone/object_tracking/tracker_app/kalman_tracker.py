@@ -104,7 +104,7 @@ class KalmanBoxTracker:
         self.P = self.F @ self.P @ self.F.T + self.Q
         self.age += 1
         self.frames_since_hit += 1
-        return float(self.x[0]), float(self.x[1])
+        return float(self.x[0, 0]), float(self.x[1, 0])
 
     def update(self, bbox: BBox) -> Tuple[float, float]:
         """
@@ -124,7 +124,7 @@ class KalmanBoxTracker:
 
         self.hits += 1
         self.frames_since_hit = 0
-        return float(self.x[0]), float(self.x[1])
+        return float(self.x[0, 0]), float(self.x[1, 0])
 
     def smooth_bbox(self, raw_bbox: BBox) -> BBox:
         """
@@ -133,8 +133,8 @@ class KalmanBoxTracker:
         Use this in place of the raw CSRT bbox for guidance.
         """
         _, _, w, h = raw_bbox
-        cx = float(self.x[0])
-        cy = float(self.x[1])
+        cx = float(self.x[0, 0])
+        cy = float(self.x[1, 0])
         x = int(round(cx - w / 2))
         y = int(round(cy - h / 2))
         return (x, y, w, h)
@@ -145,8 +145,8 @@ class KalmanBoxTracker:
         Used when CSRT has lost the target (brief occlusion).
         """
         w, h = last_wh
-        cx = float(self.x[0]) + float(self.x[2])  # cx + vx
-        cy = float(self.x[1]) + float(self.x[3])  # cy + vy
+        cx = float(self.x[0, 0]) + float(self.x[2, 0])  # cx + vx
+        cy = float(self.x[1, 0]) + float(self.x[3, 0])  # cy + vy
         x = int(round(cx - w / 2))
         y = int(round(cy - h / 2))
         return (x, y, w, h)
@@ -164,8 +164,8 @@ class KalmanBoxTracker:
 
     @property
     def velocity(self) -> Tuple[float, float]:
-        return float(self.x[2]), float(self.x[3])
+        return float(self.x[2, 0]), float(self.x[3, 0])
 
     @property
     def center(self) -> Tuple[float, float]:
-        return float(self.x[0]), float(self.x[1])
+        return float(self.x[0, 0]), float(self.x[1, 0])

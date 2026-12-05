@@ -1,172 +1,320 @@
-# Cấu hình Flight Controller — F405 V3 (OmnibusF4Pro)
+# Flight Controller Module — F405 V3 (ArduCopter 4.7.3)
 
-Lưu trữ firmware và tham số của flight controller dùng trong đồ án nhóm 46.
+This directory is the **deployment and recovery bundle** for the flight
+controller. It is not a firmware source tree.
 
----
+- **Hardware:** F405 V3 Flytower stack (STM32F405), ArduPilot target
+  `omnibusf4pro` (board_id 131)
+- **Firmware:** ArduCopter **4.7.3** (git identity `d9c5097c`)
+- **Role:** low-level flight control, sensor fusion, stabilization, motor/ESC
+  output, flight modes, and failsafes
+- **Companion link:** Raspberry Pi 4 over USB, MAVLink 2 (`/dev/ttyACM0`)
 
-## Thông tin phần cứng (Flight Controller)
+The FC source code lives upstream in
+[ArduPilot](https://github.com/ArduPilot/ardupilot); it is intentionally not
+vendored here. This module keeps the exact image and configuration that are
+flown, so the aircraft can be rebuilt or restored reproducibly.
 
-| Thông tin | Chi tiết |
-|---|---|
-| Board | F405 V3 (nhãn trên board) — flash target `omnibusf4pro` |
-| Firmware | **ArduCopter 4.7.3** (stable), git `d9c5097c` |
-| Flash | 960 KB |
-| ESC | BLS 4-in-1 60A — giao thức DShot150 (`MOT_PWM_TYPE=5`) |
-| Receiver | FlySky FS-A8S — iBUS trên pad `S` (SERIAL3) |
-| GPS | M8N — UART1 (SERIAL1) |
-| Compass | QMC5883P tích hợp trên board |
-| Companion | Raspberry Pi 4 — kết nối qua USB (`/dev/ttyACM0`, MAVLink 2) |
+### FC software architecture (upstream ArduCopter)
 
----
-
-## Danh sách toàn bộ thiết bị
-
-| # | Thành phần | Model / Mô tả | SL |
-|---|---|---|---|
-| 1 | **Khung drone** | F450 Quadcopter Kit kèm mạch phân phối điện (PDB) | 1 |
-| 2 | **Càng đáp** | Bộ càng đáp F450/F550 (carbon) | 1 bộ |
-| 3 | **Bảo vệ cánh quạt** | Lưới bảo vệ propeller cho F450/F550 | 4 cái |
-| 4 | **Động cơ** | XXD A2212 1400KV Brushless Motor (đầy đủ phụ kiện) | 4 |
-| 5 | **Cánh quạt** | 1045 (10×4.5"), CW + CCW, màu đen | 2 cặp |
-| 6 | **Flight Controller** | F405 V3 Flytower Stack (tích hợp BLS 4-in-1 ESC) | 1 |
-| 7 | **ESC** | BLS 4-in-1 60A 2–6S (tích hợp vào stack F405 V3) | 1 |
-| 8 | **GPS** | M8N 8M với giá đỡ (tương thích APm / PX4 / Pixhawk) | 1 |
-| 9 | **Tay cầm RC** | FlySky i6 (2.4G, 6 kênh) + RX IA6B | 1 bộ |
-| 10 | **Receiver thực dùng** | FlySky FS-A8S (2.4G, 8CH, PPM/iBUS/SBUS) | 1 |
-| 11 | **Companion computer** | Raspberry Pi 4 Model B 4GB RAM (UK import) | 1 |
-| 12 | **Vỏ tản nhiệt Pi** | Vỏ nhôm tản nhiệt kèm quạt cho Raspberry Pi 4 | 1 |
-| 13 | **Nguồn Pi (bench)** | Sạc AC 100–240V → 5V 3A Type-C cho Raspberry Pi 4 (dùng khi setup trên bàn) | 1 |
-| 14 | **Thẻ nhớ** | SanDisk Ultra 32GB MicroSDHC Class 10, upto 100MB/s | 1 |
-| 15 | **Camera** | Webcam Logitech C270 720p HD (góc 55°, mic giảm ồn) | 1 |
-| 16 | **Cáp hiển thị** | Cáp Micro HDMI → HDMI Full HD 1920×1080 (để setup Pi) | 1 |
-| 17 | **Pin bay** | LiPo 3S 2200mAh 45C, giắc XT60 (Shangyi) | 1 |
-| 18 | **Sạc pin** | B3 Pro AC Balance Charger dành cho LiPo 2S–3S | 1 |
-| 19 | **Dây điện** | Dây silicon chịu nhiệt AWG 16 (1m) + AWG 18 (4m) | - |
-| 20 | **Thiếc hàn** | Qida SnCu 0.8mm không chì, 5m | 1 |
-| 21 | **Mỏ hàn** | LANLONG 30W dạng bút, kèm mũi dao 936 900M-T-K | 1 |
-| 22 | **Gen co nhiệt** | Ống co nhiệt 5mm, dài 1m | 1 |
-
-> **Ghi chú nguồn Pi:** Khi bay, Raspberry Pi 4 lấy 5V 3A từ BEC tích hợp trên stack F405 V3 (đã hàn và kiểm tra — ổn định). Sạc Type-C AC chỉ dùng khi setup trên bàn.
->
-> **Ghi chú receiver:** FlySky FS-A8S được dùng thay cho IA6B đi kèm tay cầm vì nhỏ gọn hơn và hỗ trợ iBUS trực tiếp trên 1 dây.
-
----
-
-## Các file trong thư mục
-
-| File | Nội dung |
-|---|---|
-| `arducopter-4.7.3-omnibusf4pro.apj` | Firmware đã flash |
-| `params-before-flash-4.7.3.param` | Tham số trước khi flash (1081 params) |
-| `params-after-flash-4.7.3.param` | Tham số ngay sau flash |
-| `params-final-4.7.3.param` | **Tham số cuối — đã calibrate và cấu hình đầy đủ** |
-| `old-custom-firmware-4.7.2-flashdump.bin` | Dump firmware cũ 4.7.2 (trước khi nâng lên 4.7.3) |
-
----
-
-## Khôi phục tham số
-
-Dùng MAVProxy hoặc Mission Planner:
-
-```bash
-# MAVProxy
-param load params-final-4.7.3.param
-
-# Mission Planner: Full Parameter List → Load from file → params-final-4.7.3.param
-```
-
----
-
-## Sơ đồ kết nối
+ArduCopter's control stack, from the outside in:
 
 ```
-FlySky FS-A8S (iBUS)  →  pad S  →  SERIAL3 (USART6 RX)
-GPS M8N               →  TX1/RX1 →  SERIAL1
-Raspberry Pi 4        →  USB     →  /dev/ttyACM0 (MAVLink 2)
-BLS ESC 4-in-1        →  S1–S4   →  DShot150
+RC input / MAVLink GUIDED setpoints
+        |
+        v
+flight-mode layer (Stabilize / Loiter / GUIDED)  +  failsafe checks
+        |
+        v
+position / velocity controller  ->  attitude controller  ->  rate controller
+        |
+        v
+motor mixer  ->  DShot150 output  ->  4-in-1 ESC  ->  motors
+        ^
+        |
+EKF3 state estimate  <-  IMU + compass + barometer + GPS + battery
 ```
 
-> **Lưu ý quan trọng:** pad `S` trên board này nối trực tiếp với USART6 RX (R6).
-> Vì vậy SERIAL3 phải dùng cho RC receiver, không thể dùng R6/T6 cho companion computer.
-> Raspberry Pi **bắt buộc** phải kết nối qua USB.
+The companion computer only feeds the GUIDED velocity/yaw-rate input. It never
+touches the attitude/rate loops, the mixer, or the ESC output. This is the
+fundamental safety boundary between the two modules.
 
 ---
 
-## Remap output ESC
+## 1. Hardware
 
-Các pad output trên board được đấu dây theo thứ tự chiều kim đồng hồ,
-không theo thứ tự chuẩn quad-X của ArduPilot. Đã sửa qua `SERVOn_FUNCTION`:
-
-| Pad | Vị trí động cơ | SERVO_FUNCTION | Motor ArduPilot |
-|---|---|---|---|
-| S1 | Trước-trái | 35 (Motor3) | M3 |
-| S2 | Trước-phải | 33 (Motor1) | M1 |
-| S3 | Sau-phải | 36 (Motor4) | M4 |
-| S4 | Sau-trái | 34 (Motor2) | M2 |
-
-Kết quả: **M1=TR(CCW), M2=SL(CCW), M3=TL(CW), M4=SR(CW)** — đã xác minh bằng motor test không cánh.
-
----
-
-## Chế độ bay — tay cầm FlySky i6
-
-Tay cầm có công tắc 3 vị trí trên CH6 (`FLTMODE_CH=6`):
-
-| Vị trí công tắc | FLTMODE | Chế độ | Mô tả |
-|---|---|---|---|
-| Dưới (1000 µs) | FLTMODE1 | **Stabilize** | Điều khiển thủ công hoàn toàn |
-| Giữa (1500 µs) | FLTMODE3 | **Loiter** | Giữ vị trí GPS |
-| Trên (2000 µs) | FLTMODE6 | **GUIDED** | Nhận lệnh từ Raspberry Pi |
-
-> Gạt về **GUIDED** → drone nhận lệnh yaw/forward từ hệ thống tracking trên Pi.
-> Gạt về **Stabilize** hoặc **Loiter** → giành lại quyền điều khiển ngay lập tức.
-
----
-
-## Tình trạng calibration
-
-| Hạng mục | Trạng thái |
+| Item | Detail |
 |---|---|
-| Accelerometer | Đã calibrate (`INS_ACCSCAL` ≈ 0.999/1.000/0.992) |
-| Compass | Đã calibrate (offsets: -71.5, 29.5, -75.4) |
-| RC (iBUS) | Đã calibrate: 1000 / 1500 / 2000 µs |
-| Pin | 3S, monitor điện áp + dòng; cảnh báo thấp 10.5V |
-| Pre-arm checks | Đã pass |
+| Board | F405 V3 (label on board) — flash target `omnibusf4pro` |
+| MCU | STM32F405, 960 KiB flash |
+| ESC | BLS 4-in-1 60 A (2–6S), DShot150 (`MOT_PWM_TYPE=5`) |
+| Motors | XXD A2212 1400 KV ×4 |
+| Props | 1045 (10×4.5"), CW + CCW |
+| Frame | F450 with PDB |
+| GPS | M8N 8M — SERIAL1 (UART1), 57 600, protocol 5 |
+| Compass | QMC5883P (on-board) |
+| RC receiver | FlySky FS-A8S — iBUS on pad `S` → SERIAL3 (USART6 RX), protocol 23 |
+| RC transmitter | FlySky i6, 6 channels; CH6 = flight-mode switch |
+| Companion | Raspberry Pi 4B 4 GB — USB CDC, MAVLink 2 |
+| Battery | LiPo 3S 2200 mAh 45C (9.9–12.6 V) |
+| Pi power in flight | 5 V 3 A BEC on the stack |
+
+### Wiring
+
+```
+FlySky FS-A8S (iBUS)  ->  pad S   ->  SERIAL3 (USART6 RX)
+GPS M8N               ->  TX1/RX1 ->  SERIAL1
+Raspberry Pi 4        ->  USB     ->  /dev/ttyACM0 (MAVLink 2)
+BLS 4-in-1 ESC        ->  S1-S4   ->  DShot150
+```
+
+> Pad `S` is hard-wired to USART6 RX. SERIAL3 is therefore reserved for the RC
+> receiver, and the Raspberry Pi **must** use USB. Do not attempt to share
+> USART6 with the companion computer.
 
 ---
 
-## Cài đặt pin (BATT_*)
+## 2. Artifacts
 
-| Tham số | Giá trị | Ý nghĩa |
+| File | SHA-256 | Content |
 |---|---|---|
-| `BATT_MONITOR` | 4 | Đo cả điện áp + dòng |
-| `BATT_VOLT_MULT` | 11.0 | Hệ số chia điện áp |
-| `BATT_AMP_PERVLT` | 18.2 | Hệ số đo dòng |
-| `MOT_BAT_VOLT_MIN` | 9.9 V | Điện áp tối thiểu (3S empty) |
-| `MOT_BAT_VOLT_MAX` | 12.6 V | Điện áp đầy (3S full) |
-| `BATT_LOW_VOLT` | 10.5 V | Ngưỡng cảnh báo thấp |
+| `firmware/arducopter-4.7.3-omnibusf4pro.apj` | `b82ca794…e06432` | Flashed ArduCopter 4.7.3 image |
+| `firmware/old-custom-firmware-4.7.2-flashdump.bin` | `090a77e7…7777f9` | Raw 4.7.2 flash dump taken before the upgrade |
+| `firmware/old-custom-4.7.2-restore.apj` | `0b253481…445fc7` | 4.7.2 dump packaged as a flashable APJ |
+| `firmware/old-custom-4.7.2-trimmed.apj` | `62e3c0a7…30f8b` | Restore image minus the last 16 KiB (param storage page), for uploaders that refuse to overwrite storage |
+| `params/params-final-4.7.3.param` | `574c4fb1…1ce5150` | **Authoritative** calibrated configuration |
+| `params/params-before-flash-4.7.3.param` | — | Parameters before the 4.7.3 flash |
+| `params/params-after-flash-4.7.3.param` | — | Parameters immediately after the flash |
+| `params/params-before-rollback-4.7.3.param` | — | Parameters captured before a rollback attempt |
 
----
+The APJ images are zlib-compressed by the ArduPilot packer. The verifier
+inflates them and checks the declared size and the STM32 vector table.
 
-## Rollback về firmware cũ 4.7.2
-
-Nếu cần quay về firmware custom 4.7.2 (`fb773567`):
+### Verify the artifacts
 
 ```bash
-python3 Tools/scripts/uploader.py --port /dev/ttyACM0 \
-    old-custom-4.7.2-trimmed.apj
+cd drone/fc-backup
+python3 tools/verify_artifacts.py
 ```
 
-> `old-custom-4.7.2-trimmed.apj` = dump gốc đã cắt bỏ 16 KB cuối (vùng lưu param).
-> Uploader từ chối ghi đè vùng param, nên phải dùng bản đã trim.
+Expected output ends with `RESULT: PASS`. The check confirms:
 
-Để quay lại 4.7.3: flash `arducopter-4.7.3-omnibusf4pro.apj`.
+- every APJ payload inflates to its declared `image_size`;
+- initial SP is `0x20000600` and reset handler is `0x080112a9` (valid
+  STM32F405 vector table);
+- `old-custom-4.7.2-restore.apj` is byte-identical to the flash dump;
+- the trimmed rollback image is exactly 16 384 B smaller.
+
+> The APJ `version` field of the 4.7.3 file is the APJ format version (`0.1`),
+> not the firmware version. The filename and `git_identity = d9c5097c` identify
+> the ArduCopter release.
 
 ---
 
-## Lưu ý khi bay
+## 3. Flash the firmware
 
-- **SD card:** cắm thẻ FAT32 trước khi bay để lưu dataflash log.
-- **Compass:** dùng onboard QMC5883P — kiểm tra nhiễu từ động cơ/ESC khi lắp ráp.
-- **Loiter / RTL / GUIDED:** cần GPS fix 3D — bay ngoài trời, chờ lock GPS trước khi arm.
-- **Lần đầu bay GUIDED:** test ở độ cao thấp (~2m), có người sẵn sàng lấy lại quyền điều khiển bằng cách gạt switch về Stabilize.
+### Mission Planner
+
+1. Connect the FC over USB.
+2. **Setup → Install Firmware → Load custom firmware**.
+3. Select `firmware/arducopter-4.7.3-omnibusf4pro.apj`.
+4. Wait for the reboot, then load the parameters (below).
+
+### ArduPilot uploader
+
+The uploader ships with the ArduPilot source tree, not with this repository:
+
+```bash
+python3 /path/to/ardupilot/Tools/scripts/uploader.py \
+    --port /dev/ttyACM0 \
+    firmware/arducopter-4.7.3-omnibusf4pro.apj
+```
+
+> Do not flash while the Raspberry Pi service is running; stop
+> `drone-tracker` first so nothing else owns `/dev/ttyACM0`.
+
+### Restore parameters
+
+MAVProxy:
+
+```bash
+param load params/params-final-4.7.3.param
+```
+
+Mission Planner:
+
+```
+Full Parameter List -> Load from file -> params/params-final-4.7.3.param
+```
+
+Then reboot the FC and compare the loaded values against the file. The
+authoritative configuration is `params/params-final-4.7.3.param`; the other
+three files are historical snapshots, not flight configurations.
+
+---
+
+## 4. Build the firmware from upstream (optional)
+
+The flown image is the authoritative artifact. To reproduce it from source:
+
+```bash
+git clone --recurse-submodules https://github.com/ArduPilot/ardupilot.git
+cd ardupilot
+git checkout Copter-4.7.3
+./waf configure --board omnibusf4pro
+./waf copter
+```
+
+The resulting `build/omnibusf4pro/bin/arducopter.apj` should match the deployed
+firmware behaviour. **TBD:** the exact host toolchain and submodule revisions
+used for the original build are not recorded; use ArduPilot's official build
+instructions for the matching release.
+
+---
+
+## 5. Output remapping
+
+The board's S1–S4 pads are wired clockwise, which is not ArduPilot's quad-X
+order. This is corrected with `SERVOn_FUNCTION`:
+
+| Pad | Motor position | `SERVO_FUNCTION` | ArduPilot motor |
+|---|---|---|---|
+| S1 | Front-left | 35 (Motor3) | M3 |
+| S2 | Front-right | 33 (Motor1) | M1 |
+| S3 | Rear-right | 36 (Motor4) | M4 |
+| S4 | Rear-left | 34 (Motor2) | M2 |
+
+Result: **M1 = front-right (CCW), M2 = rear-left (CCW), M3 = front-left (CW),
+M4 = rear-right (CW)** — verified with a props-off motor test.
+
+> Changing this mapping is a hardware-impacting decision. Re-verify motor order
+> and direction with props removed before flight.
+
+---
+
+## 6. Flight modes
+
+CH6 is the mode switch (`FLTMODE_CH=6`):
+
+| CH6 | `FLTMODE` | Mode | Behaviour |
+|---|---|---|---|
+| Down (1000 µs) | FLTMODE1 = 0 | **Stabilize** | Fully manual; tracking commands ignored |
+| Middle (1500 µs) | FLTMODE3 = 5 | **Loiter** | GPS position hold; manual |
+| Up (2000 µs) | FLTMODE6 = 4 | **GUIDED** | Accepts yaw-rate / forward commands from the Pi |
+
+A 3-position switch only reaches slots 1, 4, and 6; settings in FLTMODE2/3/5
+would never apply. Verify with:
+
+```bash
+# from drone/fc-backup
+python3 ../object_tracking/tools/switch_check.py --scan 30
+```
+
+---
+
+## 7. Calibration and power configuration
+
+| Item | Status |
+|---|---|
+| Accelerometer | Calibrated (`INS_ACCSCAL` ≈ 0.999 / 1.000 / 0.992) |
+| Compass | Calibrated (offsets ≈ -71.5, 29.5, -75.4) |
+| RC (iBUS) | Calibrated: 1000 / 1500 / 2000 µs |
+| Pre-arm checks | Passing |
+| Battery | 3S, voltage + current monitoring, low warning 10.5 V |
+| Dataflash | FAT32 SD card required for onboard logs |
+
+Battery parameters:
+
+| Parameter | Value | Meaning |
+|---|---|---|
+| `BATT_MONITOR` | 4 | Voltage + current |
+| `BATT_VOLT_MULT` | 11.0 | Voltage divider |
+| `BATT_AMP_PERVLT` | 18.2 | Current scale |
+| `MOT_BAT_VOLT_MIN` | 9.9 V | 3S empty under load |
+| `MOT_BAT_VOLT_MAX` | 12.6 V | 3S full |
+| `BATT_LOW_VOLT` | 10.5 V | Low warning |
+| `BATT_CRT_VOLT` | 10.0 V | Critical |
+| `BATT_FS_LOW_ACT` / `BATT_FS_CRT_ACT` | 1 / 1 | RTL |
+
+Failsafe-related parameters currently in the authoritative file:
+
+| Parameter | Value | Note |
+|---|---|---|
+| `FS_GCS_ENABLE` | 0 | **GCS failsafe disabled** |
+| `GUID_TIMEOUT` | 3 | GUIDED velocity setpoint timeout (s) |
+| `FS_THR_ENABLE` | 3 | RC throttle failsafe enabled |
+| `FS_THR_VALUE` | 975 | Throttle PWM threshold |
+| `FS_EKF_ACTION` | 1 | EKF failsafe action |
+| `FS_CRASH_CHECK` | 1 | Crash check enabled |
+
+The exact aircraft behaviour when the Pi stops sending in GUIDED is **TBD** and
+must be verified in SITL or a controlled test. Do not assume that disabling the
+tracker is a failsafe.
+
+---
+
+## 8. Rollback to 4.7.2
+
+The original custom 4.7.2 image was dumped before the 4.7.3 upgrade:
+
+```bash
+python3 /path/to/ardupilot/Tools/scripts/uploader.py \
+    --port /dev/ttyACM0 \
+    firmware/old-custom-4.7.2-trimmed.apj
+```
+
+`old-custom-4.7.2-trimmed.apj` is the dump with the final 16 KiB storage page
+removed. The uploader refuses to overwrite the parameter storage region, so the
+trimmed image is required.
+
+- For 4.7.2, the closest matching snapshot is
+  `params/params-before-flash-4.7.3.param` (captured before the 4.7.3 flash).
+  `params/params-before-rollback-4.7.3.param` is a 4.7.3 snapshot taken before a
+  rollback attempt; diff it before loading it onto 4.7.2.
+- To return to 4.7.3, flash
+  `firmware/arducopter-4.7.3-omnibusf4pro.apj` and reload
+  `params/params-final-4.7.3.param`.
+
+---
+
+## 9. Verification checklist
+
+Before arming:
+
+1. `python3 tools/verify_artifacts.py` → `RESULT: PASS`.
+2. Parameter diff after restore is empty (or understood).
+3. Accelerometer/compass calibration still valid for the assembled airframe.
+4. Props off: motor test confirms order and direction.
+5. `../object_tracking/tools/switch_check.py --scan 30` confirms CH6 → Stabilize / Loiter / GUIDED.
+6. `../object_tracking/tools/preflight.py` reports `READY` (RC, GPS 3D fix, EKF, compass, battery,
+   pre-arm).
+7. SD card inserted for dataflash logging.
+8. Raspberry Pi USB link visible as `/dev/ttyACM0`; Pi service stopped during
+   flashing.
+
+Symptoms of a failed verification: no heartbeat on the Pi, wrong mode for a CH6
+position, motor order/direction mismatch, `PreArm` messages, or a parameter file
+that does not match after a reboot.
+
+---
+
+## 10. Safety
+
+- Keep the aircraft restrained and props removed for all bench tests.
+- GUIDED is selected only by the pilot on CH6; the Pi cannot arm or change mode.
+- Be ready to switch back to Stabilize/Loiter immediately.
+- Do not change `FS_GCS_ENABLE`, `GUID_TIMEOUT`, motor mapping, DShot settings,
+  or battery thresholds without a documented flight-test plan.
+- Flight dataflash logs are the primary evidence for post-flight analysis; see
+  `../object_tracking/tools/diag_log.py`.
+
+---
+
+## 11. Related documentation
+
+- System architecture, communication contract, and workflow:
+  [`../SYSTEM_OVERVIEW.md`](../SYSTEM_OVERVIEW.md)
+- Companion application setup and operation:
+  [`../object_tracking/README.md`](../object_tracking/README.md)
+- Pi deployment and systemd service:
+  [`../object_tracking/PI_SETUP.md`](../object_tracking/PI_SETUP.md)

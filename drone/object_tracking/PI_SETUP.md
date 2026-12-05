@@ -1,230 +1,255 @@
-# Hướng dẫn cài đặt trên Raspberry Pi
+# Raspberry Pi Setup and Deployment
 
-Mục tiêu: chạy hệ thống tracking headless (không màn hình) trên Raspberry Pi 4,
-stream video về laptop qua browser, kết nối MAVLink với flight controller.
+Target: Raspberry Pi 4 (4 GB), headless, streaming annotated video to a laptop
+browser and sending MAVLink setpoints to the F405 V3 flight controller.
+
+Repository paths in this guide assume the Pi receives the module at
+`~/drone/object_tracking` and that the unit is installed from
+`deploy/drone-tracker.service`.
 
 ---
 
-## 1. Copy project lên Pi
+## 1. Copy the module to the Pi
 
-Từ laptop (thay địa chỉ IP phù hợp):
+From the repository root on the development machine:
 
 ```bash
-rsync -av --exclude env --exclude .venv --exclude __pycache__ \
-  C:/Users/admin/Downloads/drone/object_tracking/ \
-  pi@192.168.1.xxx:~/object_tracking/
+rsync -av \
+  --exclude '.venv' --exclude '__pycache__' --exclude 'runs' \
+  drone/object_tracking/ \
+  pi@<PI_IP>:~/drone/object_tracking/
 ```
 
-> Không copy thư mục `env/` hay `.venv/` — chúng chứa binary của Windows, không dùng được trên Pi.
+`runs/` is excluded because it contains historical logs (about 100 MB); copy it
+separately only if you need the archive on the Pi.
 
 ---
 
-## 2. Cài packages hệ thống
+## 2. System packages
 
 ```bash
 sudo apt update
 sudo apt install -y python3-opencv python3-numpy python3-venv
 
-# Chỉ cần nếu dùng camera module CSI (ribbon):
+# Only for a CSI camera module (ribbon cable):
 sudo apt install -y python3-picamera2
 ```
 
-> `python3-opencv` của Debian đã bao gồm CSRT/KCF — không cần cài thêm.
+The Debian `python3-opencv` package includes the CSRT/KCF contrib trackers, so
+you do not need `opencv-contrib-python` inside the venv.
 
 ---
 
-## 3. Tạo Python environment
+## 3. Python environment
 
 ```bash
-cd ~/object_tracking
+cd ~/drone/object_tracking
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install pymavlink scipy ultralytics
-# scipy      : thuật toán Hungarian (identity guard)
-# ultralytics: YOLOv8n detector
 ```
 
-Kiểm tra:
+Verify:
 
 ```bash
 .venv/bin/python -c "import cv2; print(cv2.__version__)"
 .venv/bin/python -c "from scipy.optimize import linear_sum_assignment; print('scipy OK')"
+.venv/bin/python -c "import pymavlink; print('pymavlink OK')"
+```
+
+YOLOv8n downloads `yolov8n.pt` on first use. For better Pi performance, export
+to NCNN/ONNX and pass `--model <file>`:
+
+```bash
+.venv/bin/yolo export model=yolov8n.pt format=ncnn imgsz=416
 ```
 
 ---
 
-## 4. Kiểm tra camera
-
-**Camera module CSI:**
+## 4. Camera and serial permissions
 
 ```bash
-libcamera-hello --timeout 2000   # phải hiện preview, không có lỗi
-```
-
-Dùng `--source picam` khi chạy.
-
-**Webcam USB (Logitech C270 hoặc tương tự):**
-
-```bash
+# USB webcam
 v4l2-ctl --list-devices
+
+# CSI camera
+libcamera-hello --timeout 2000
 ```
 
-Dùng `--source /dev/video0` (hoặc số tương ứng).
+Add the service user to the required groups:
 
-Nếu báo lỗi permission: `sudo usermod -aG video $USER` rồi đăng xuất/đăng nhập lại.
+```bash
+sudo usermod -aG video,dialout $USER
+```
+
+Log out and back in (or reboot) for the groups to apply.
+
+The FC appears as `/dev/ttyACM0`. For a stable path across reboots, use the
+by-id symlink:
+
+```bash
+ls /dev/serial/by-id/
+# pass e.g. --mavlink /dev/serial/by-id/usb-ArduPilot_...-if00
+```
 
 ---
 
-## 5. Kiểm tra trước khi bay
+## 5. Verify before enabling the service
 
 ```bash
 .venv/bin/python tools/selftest.py
 ```
 
-Kết quả mong đợi:
+Expected:
 
 ```
-tracker  : PASS
-accuracy : PASS
-yaw signs: right=+30.0 deg/s  left=-30.0 deg/s  (PASS)
-approach : small target -> forward=+0.17 m/s (PASS)
+tracker      : PASS
+accuracy     : mean centroid error ... (PASS)
+yaw signs    : right=+30.0 deg/s  left=-30.0 deg/s  (PASS)
+approach     : small target -> forward=+0.17 m/s (PASS)
 RESULT: PASS
 ```
 
-Chạy smoke test ngắn có ghi log:
+Short headless smoke test with recording:
 
 ```bash
 .venv/bin/python run.py --source /dev/video0 --headless \
     --max-seconds 20 --record runs/
-ls runs/
+```
+
+With the FC connected (dry-run by default):
+
+```bash
+.venv/bin/python run.py --source /dev/video0 --headless \
+    --max-seconds 20 --mavlink /dev/ttyACM0
 ```
 
 ---
 
-## 6. Hiệu năng trên Pi
+## 6. Install the systemd service
 
-| Cấu hình | Pi 4 | Pi 5 |
-|---|---|---|
-| CSRT, 640×480 | ~10–15 fps | ~25–30 fps |
-| **KCF, 640×480** | **~25 fps** | ~30 fps |
-| CSRT, `--track-scale 0.5` | ~20–25 fps | ~30 fps |
-
-**Khuyến nghị cho Pi 4:** dùng `--tracker kcf` để đạt gần 30 fps.
-
----
-
-## 7. Tự động khởi động (autostart)
-
-Tạo file `/etc/systemd/system/drone-tracker.service`:
+The unit is versioned at `deploy/drone-tracker.service`. If your paths or user
+differ, edit it first.
 
 ```bash
-sudo nano /etc/systemd/system/drone-tracker.service
-```
-
-Nội dung:
-
-```ini
-[Unit]
-Description=Drone Object Tracker
-After=network.target
-
-[Service]
-User=pi
-WorkingDirectory=/home/pi/object_tracking
-ExecStart=/home/pi/object_tracking/.venv/bin/python run.py \
-    --source /dev/video0 \
-    --detector yolo \
-    --identity-guard \
-    --tracker kcf \
-    --headless \
-    --stream-port 8080 \
-    --mavlink /dev/ttyACM0 \
-    --enable-control \
-    --record /home/pi/object_tracking/runs
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Kích hoạt:
-
-```bash
+sudo install -m 644 deploy/drone-tracker.service /etc/systemd/system/drone-tracker.service
 sudo systemctl daemon-reload
-sudo systemctl enable drone-tracker    # tự chạy mỗi lần boot
-sudo systemctl start drone-tracker     # chạy ngay bây giờ
+sudo systemctl enable drone-tracker
+sudo systemctl start drone-tracker
 ```
 
-Các lệnh hữu ích:
+Useful commands:
 
 ```bash
-sudo systemctl status drone-tracker    # kiểm tra đang chạy không
-sudo systemctl stop drone-tracker      # dừng
-sudo systemctl restart drone-tracker   # khởi động lại
-journalctl -u drone-tracker -f         # xem log realtime
+sudo systemctl status drone-tracker
+sudo systemctl stop drone-tracker
+sudo systemctl restart drone-tracker
+journalctl -u drone-tracker -f
 ```
+
+The unit runs:
+
+```bash
+run.py --source /dev/video0 --detector yolo --identity-guard --tracker kcf \
+    --headless --auto-acquire --stream-port 8080 \
+    --mavlink /dev/ttyACM0 --enable-control --record runs/
+```
+
+`--auto-acquire` is mandatory in headless mode. Without it, browse mode waits
+for a mouse click that can never arrive.
+
+`--enable-control` only allows transmission; the FC still drops every command
+unless it is armed and in GUIDED.
 
 ---
 
-## 8. Theo dõi từ laptop
+## 7. Watch the stream
 
-Sau khi Pi khởi động và service chạy, mở browser trên laptop:
+On the laptop, open:
 
 ```
 http://<PI_IP>:8080
 ```
 
-Hiện live stream với HUD: trạng thái tracking, FPS, guard status, vận tốc Kalman.
+The HUD shows tracking state, FPS, pixel error, yaw/forward commands, identity
+guard status, and Kalman velocity.
 
 ---
 
-## 9. Kết nối flight controller
+## 8. Flight procedure
 
-```bash
-# Dry-run: chỉ log lệnh, không gửi thật
-.venv/bin/python run.py --source /dev/video0 --mavlink /dev/ttyACM0
-
-# Gửi lệnh thật (cần drone ở GUIDED mode và đã arm)
-.venv/bin/python run.py --source /dev/video0 --mavlink /dev/ttyACM0 --enable-control
+```
+Pi powers on
+    -> drone-tracker starts (~10 s)
+    -> open the browser stream
+    -> power the RC transmitter, arm, take off manually in Stabilize
+    -> flip CH6 to GUIDED
+    -> the tracker acquires the target and follows it
+    -> flip CH6 to Stabilize/Loiter to retake control at any time
 ```
 
-Nếu báo lỗi permission trên `/dev/ttyACM0`:
+Safety:
 
-```bash
-sudo usermod -aG dialout $USER
-```
+- MAVLink commands only take effect when the vehicle is armed and in GUIDED.
+- The Pi cannot arm or change mode.
+- Tracking is not a failsafe. The pilot must be ready to switch CH6 back.
+- First GUIDED test: low altitude (~2 m), props clear, observer ready.
+- `FS_GCS_ENABLE=0` in the current FC configuration; loss of the Pi link is
+  **not** handled by a dedicated GCS failsafe. Verify the FC's GUIDED timeout
+  behaviour before relying on it (see `../SYSTEM_OVERVIEW.md` §4.6).
 
 ---
 
-## 10. Quy trình bay thực tế
+## 9. Performance on the Pi
 
-```
-Pi bật nguồn
-    ↓ (~10 giây)
-drone-tracker.service tự chạy
-    ↓
-Mở laptop browser → http://<PI_IP>:8080  (xem live stream)
-    ↓
-Bật tay cầm FlySky i6, arm drone, cất cánh thủ công (Stabilize)
-    ↓
-Gạt CH6 về vị trí GUIDED
-    ↓
-Tracking tự động bám mục tiêu (drone xoay + tiến/lùi)
-    ↓
-Gạt CH6 về Stabilize/Loiter → giành lại quyền điều khiển bất cứ lúc nào
-```
-
-> **An toàn:** lệnh MAVLink chỉ có hiệu lực khi drone đang ở GUIDED mode và đã arm.
-> Switching về Stabilize/Loiter ngay lập tức vô hiệu hóa tracking.
-
----
-
-## 11. Xử lý lỗi thường gặp
-
-| Lỗi | Nguyên nhân | Giải pháp |
+| Configuration | Pi 4 | Pi 5 |
 |---|---|---|
-| Camera không tìm thấy | Chưa cắm hoặc sai device | `v4l2-ctl --list-devices` |
-| `permission denied` trên camera | Chưa thêm vào group video | `sudo usermod -aG video $USER` |
-| `permission denied` trên `/dev/ttyACM0` | Chưa thêm vào group dialout | `sudo usermod -aG dialout $USER` |
-| FPS thấp | Camera ở chế độ YUYV thay MJPG | Thêm `--fourcc MJPG` |
-| `Unable to configure stream` | Tiến trình khác đang dùng camera | `pgrep -af python` rồi kill |
+| CSRT 640×480 | ~10–15 fps | ~25–30 fps |
+| **KCF 640×480** | **~25 fps** | ~30 fps |
+| CSRT `--track-scale 0.5` | ~20–25 fps | ~30 fps |
+
+Use `--tracker kcf` on the Pi 4.
+
+---
+
+## 10. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Camera not found | Not connected / wrong device | `v4l2-ctl --list-devices` |
+| `permission denied` on camera | Missing `video` group | `sudo usermod -aG video $USER`, re-login |
+| `permission denied` on `/dev/ttyACM0` | Missing `dialout` group | `sudo usermod -aG dialout $USER`, re-login |
+| Low FPS | YUYV instead of MJPG | Keep `--fourcc MJPG`; use KCF |
+| Headless never tracks | No `--auto-acquire` / no `--roi` | Add `--auto-acquire` |
+| `Unable to configure stream` | Camera busy | `pgrep -af python`, stop the other process |
+| Service restarts in a loop | Missing venv or wrong `WorkingDirectory` | `journalctl -u drone-tracker -n 50` |
+| No commands sent | Dry-run, disarmed, or not GUIDED | Check `--enable-control`, arm state, CH6 |
+
+---
+
+## 11. Diagnostics
+
+Download and analyse the newest ArduPilot dataflash log:
+
+```bash
+.venv/bin/python tools/diag_log.py --download --csv
+```
+
+Pre-flight readiness:
+
+```bash
+.venv/bin/python tools/preflight.py
+```
+
+Mode-switch verification:
+
+```bash
+.venv/bin/python tools/switch_check.py --scan 30
+```
+
+---
+
+## 12. Related documentation
+
+- System overview: [`../SYSTEM_OVERVIEW.md`](../SYSTEM_OVERVIEW.md)
+- Module overview: [`README.md`](README.md)
+- FC firmware/params: [`../fc-backup/README.md`](../fc-backup/README.md)

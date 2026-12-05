@@ -1,185 +1,264 @@
-# Hệ thống theo dõi mục tiêu cho drone — Nhóm 46
+# Object Tracking — Raspberry Pi Companion Computer
 
-Ứng dụng theo dõi một người được chọn từ camera, tính sai số vị trí so với tâm khung hình, và gửi lệnh điều khiển đến flight controller ArduPilot qua MAVLink.
+Single-target person tracker for the drone. It reads a camera, detects and
+tracks one person, estimates the image-space error, and sends high-level
+yaw-rate / forward-velocity setpoints to ArduCopter over MAVLink.
 
-Chạy được trên cả **laptop** (có cửa sổ hiển thị) và **Raspberry Pi** (không màn hình, headless).
+Runs on a **Raspberry Pi 4** (headless) and on a **laptop** (preview window).
+The flight controller remains responsible for stabilization, altitude hold, and
+failsafes; this application never sends attitude or motor commands and never
+arms the vehicle.
 
----
-
-## Các thuật toán sử dụng
-
-| Thuật toán | Mục đích | File |
-|---|---|---|
-| **YOLOv8n** | Phát hiện người trong khung hình | `objecttracker.py` |
-| **CSRT / KCF** | Theo dõi mục tiêu frame-by-frame | `objecttracker.py` |
-| **Kalman Filter** | Làm mịn vị trí, dự đoán khi mục tiêu bị che khuất | `kalman_tracker.py` |
-| **Hungarian Algorithm** | Ghép detection với track tối ưu | `identity_guard.py` |
-| **HSV Histogram** | Nhận dạng màu sắc mục tiêu để tránh drift | `identity_guard.py` |
-| **P-controller** | Tính lệnh yaw và forward từ sai số pixel | `guidance.py` |
+System-level context (hardware, communication contract, operational flow):
+[`../SYSTEM_OVERVIEW.md`](../SYSTEM_OVERVIEW.md).
 
 ---
 
-## Cấu trúc project
+## 1. Architecture
 
 ```
-run.py                  Chương trình chính — vòng lặp chính, HUD, bàn phím/chuột
+run.py                      Main loop, browse/tracking state machine, HUD, keys
 tracker_app/
-  camera.py             Nguồn video: webcam, file, RTSP, Pi camera
-  objecttracker.py      CSRT/KCF/MIL + YOLOv8n (async background thread)
-  kalman_tracker.py     Kalman Filter [cx, cy, vx, vy]
-  identity_guard.py     Hungarian + HSV — chống tracker drift sang người khác
-  guidance.py           Sai số pixel → lệnh yaw-rate / forward (P-controller)
-  mavlink_out.py        Gửi lệnh đến FC qua MAVLink (mặc định dry-run)
-  streamer.py           MJPEG HTTP server — xem live từ browser laptop
-  recorder.py           Ghi log CSV + video mp4
+  camera.py                 Video source: UVC webcam, file, RTSP, Picamera2
+  objecttracker.py          CSRT/KCF/MIL tracker + YOLOv8n (async thread)
+  kalman_tracker.py         Kalman filter [cx, cy, vx, vy]
+  identity_guard.py         Hungarian assignment + HSV appearance re-ID
+  guidance.py               Pixel error -> yaw-rate / forward (P controller)
+  mavlink_out.py            MAVLink 2 output, dry-run default, GUIDED/armed gate
+  streamer.py               MJPEG HTTP server for the operator laptop
+  recorder.py               Per-frame CSV + annotated MP4
 tools/
-  selftest.py           Kiểm tra cài đặt và logic không cần camera
-  preflight.py          Kiểm tra READY trước khi bay
+  selftest.py               Offline tracker/guidance self-test
+  preflight.py              READY/NOT READY check before arming
+  switch_check.py           Verify CH6 -> flight-mode mapping
+  diag_log.py               Download and analyse ArduPilot dataflash logs
+  make_test_video.py        Synthetic moving-target clip
+deploy/
+  drone-tracker.service     Versioned systemd unit for headless operation
+runs/                       Historical logs (see runs/README.md)
+```
+
+### Data flow
+
+```
+camera -> (YOLO browse / re-acquire) -> CSRT/KCF/MIL -> identity guard
+       -> Kalman smooth/predict -> P guidance -> MAVLink (<=10 Hz) -> FC
+```
+
+The tracker/guidance output is deliberately simple: a proportional controller
+with a dead-band and rate limits. It is easy to validate and defend; it is not
+an attempt at an optimal controller.
+
+---
+
+## 2. Requirements
+
+- Python 3.10+
+- OpenCV **contrib** build (CSRT tracker): `opencv-contrib-python`
+- `numpy`, `scipy` (Hungarian assignment)
+- `ultralytics` (YOLOv8n; downloads `yolov8n.pt` on first use if absent)
+- `pymavlink` (FC link and operator tools)
+
+`requirements.txt` lists the runtime packages. On the Raspberry Pi, OpenCV is
+better installed as the Debian package (see `PI_SETUP.md`); the venv then uses
+`--system-site-packages` so the contrib trackers are available.
+
+---
+
+## 3. Install
+
+### Laptop (Windows / Linux)
+
+```bash
+cd drone/object_tracking
+python -m venv .venv
+# Windows: .venv\Scripts\pip install -r requirements.txt
+# Linux:   .venv/bin/pip install -r requirements.txt
+```
+
+### Raspberry Pi
+
+Follow [`PI_SETUP.md`](PI_SETUP.md). Summary:
+
+```bash
+sudo apt install -y python3-opencv python3-numpy python3-venv
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install pymavlink scipy ultralytics
 ```
 
 ---
 
-## Cài đặt
+## 4. Run
 
-### Trên laptop (Windows)
-
-```bash
-cd object_tracking
-python -m venv env
-env\Scripts\pip install opencv-contrib-python numpy scipy pymavlink ultralytics
-```
-
-### Trên Raspberry Pi
-
-Xem hướng dẫn chi tiết: **[PI_SETUP.md](PI_SETUP.md)**
-
----
-
-## Cách chạy
-
-### Chế độ browse + click để chọn mục tiêu (khuyến nghị)
+### Laptop, click a person to follow
 
 ```bash
-# Windows laptop
-.\env\Scripts\python.exe run.py --source 0 --detector yolo --identity-guard --tracker kcf
-
-# Raspberry Pi (headless, stream về laptop)
-python run.py --source /dev/video0 --detector yolo --identity-guard --tracker kcf --headless --stream-port 8080
+python run.py --source 0 --detector yolo --identity-guard --tracker kcf
 ```
 
-**Cách dùng:**
-1. Cửa sổ mở ra → YOLO tự động phát hiện và vẽ hộp xanh quanh tất cả người
-2. Click chuột vào người muốn theo dõi → drone bắt đầu bám
-3. Nhấn `r` để quay về browse và chọn lại
+YOLO draws boxes around people; click one to start tracking. Press `r` to return
+to browse mode.
 
-### Chạy với ghi log
+### Headless Raspberry Pi (the deployed mode)
 
 ```bash
-.\env\Scripts\python.exe run.py --source 0 --detector yolo --identity-guard --tracker kcf --record runs\
+python run.py \
+    --source /dev/video0 \
+    --detector yolo --identity-guard --tracker kcf \
+    --headless --auto-acquire \
+    --stream-port 8080 \
+    --mavlink /dev/ttyACM0
 ```
 
-### Chạy kết nối FC (trên Pi)
+`--auto-acquire` is required in headless mode: there is no mouse, so without it
+the application waits forever in browse mode. It starts on the largest
+detection and re-acquires automatically after a loss.
+
+Add `--enable-control` to actually transmit MAVLink setpoints. Without it the
+link runs in **dry-run** mode: commands are logged but never sent.
+
+Watch the live stream at `http://<PI_IP>:8080`.
+
+### Fixed initial box
 
 ```bash
-python run.py --source /dev/video0 --detector yolo --identity-guard --tracker kcf \
-    --headless --stream-port 8080 --mavlink /dev/ttyACM0 --enable-control
+python run.py --source /dev/video0 --headless --roi 210,120,160,320
 ```
 
----
+### Record a run
 
-## Phím tắt
+```bash
+python run.py --source 0 --detector yolo --identity-guard --tracker kcf \
+    --record runs/
+```
 
-| Phím / Thao tác | Chức năng |
+Writes `runs/track-YYYYMMDD-HHMMSS.csv` (one row per frame) and, unless
+`--no-video` is passed, a matching `.mp4`.
+
+### Keys (preview window)
+
+| Key / action | Function |
 |---|---|
-| **Click chuột** vào người | Chọn mục tiêu để theo dõi |
-| `r` | Reset về browse mode (YOLO scan lại) |
-| `s` | Vẽ tay chọn vùng mục tiêu |
-| `d` | Dùng YOLO lấy lại mục tiêu |
-| `p` | Tạm dừng / tiếp tục |
-| `q` hoặc ESC | Thoát |
+| Click a person | Select and track that target |
+| `r` | Reset to browse mode |
+| `s` | Draw a box manually |
+| `d` | Re-acquire with YOLO |
+| `p` | Pause / resume |
+| `q` / `Esc` | Quit |
 
 ---
 
-## Theo dõi từ xa qua browser
+## 5. Guidance parameters
 
-Khi chạy với `--stream-port 8080`, mở browser trên laptop:
-
-```
-http://<PI_IP>:8080
-```
-
-Hiển thị live stream với HUD: trạng thái tracking, FPS, sai số vị trí, vận tốc Kalman.
-
----
-
-## Điều khiển drone (cơ chế)
-
-```
-Target lệch PHẢI / TRÁI  →  drone xoay theo (yaw-rate)
-Target quá NHỎ (xa)      →  drone tiến lại gần
-Target quá LỚN (gần)     →  drone lùi ra xa
-Độ cao                   →  ArduPilot giữ cố định trong GUIDED mode
-```
-
-Thông số điều chỉnh:
-
-| Tham số | Mặc định | Ý nghĩa |
+| Parameter | Default | Meaning |
 |---|---|---|
-| `--desired-size` | 0.30 | Giữ khoảng cách sao cho người chiếm 30% chiều cao frame |
-| `--yaw-gain` | 45 | Độ nhạy xoay (deg/s mỗi đơn vị sai số) |
-| `--deadband` | 0.06 | Vùng chết — dưới 6% sai số không phản ứng |
-| `--max-yaw-rate` | 30 | Tốc độ xoay tối đa (deg/s) |
-| `--max-forward` | 0.6 | Tốc độ tiến/lùi tối đa (m/s) |
+| `--desired-size` | 0.30 | Target bbox height / frame height to hold |
+| `--yaw-gain` | 45 | Yaw-rate per unit normalized horizontal error |
+| `--deadband` | 0.06 | Ignore errors below 6 % |
+| `--max-yaw-rate` | 30 | deg/s hard limit |
+| `--forward-gain` | 0.8 | Forward speed per unit size error |
+| `--max-forward` | 0.6 | m/s hard limit |
+| `--invert-yaw` | off | Flip yaw sign if camera/airframe requires it |
+
+Altitude is not controlled here: the Pi sends `vz = 0` and ArduCopter GUIDED
+holds altitude.
 
 ---
 
-## Hiệu năng thực đo (laptop Windows)
+## 6. FC link
 
-| Cấu hình | FPS |
-|---|---|
-| CSRT, 640×480 | ~14 fps |
-| **KCF, 640×480** | **~30 fps** (giới hạn camera) |
-| YOLO async (background thread) | ~16 fps riêng lẻ |
-| KCF + YOLO async | ~30 fps tổng |
+- Transport: USB CDC `/dev/ttyACM0`, MAVLink 2.
+- Pi → FC: `HEARTBEAT` (1 Hz) and `SET_POSITION_TARGET_LOCAL_NED` at ≤10 Hz,
+  body frame (`MAV_FRAME_BODY_NED`), velocity + yaw-rate only.
+- FC → Pi: `HEARTBEAT` only (`custom_mode`, armed).
+- Commands are dropped unless the vehicle is **armed** and in **GUIDED**
+  (`custom_mode == 4`).
+- The application never arms or changes mode. The pilot selects GUIDED on CH6.
 
-→ **Dùng `--tracker kcf`** để đạt FPS tối đa. Identity Guard bù đắp cho độ chính xác thấp hơn của KCF.
+Full message/type-mask documentation and link-loss behaviour:
+[`../SYSTEM_OVERVIEW.md#4-system-communication`](../SYSTEM_OVERVIEW.md#4-system-communication).
 
 ---
 
-## Kiểm tra cài đặt
+## 7. Verification
+
+Offline (no camera, no FC):
 
 ```bash
-.\env\Scripts\python.exe tools\selftest.py
+python tools/selftest.py
+# RESULT: PASS
 ```
 
-Kết quả mong đợi: `RESULT: PASS`
+Synthetic video smoke test:
+
+```bash
+python tools/make_test_video.py /tmp/opencode/synthetic.mp4
+python run.py --source /tmp/opencode/synthetic.mp4 --headless --max-seconds 10
+```
+
+Before flight (FC connected):
+
+```bash
+python tools/preflight.py
+python tools/switch_check.py --scan 30
+```
+
+Syntax check:
+
+```bash
+python -m py_compile run.py tracker_app/*.py tools/*.py
+```
 
 ---
 
-## Phần cứng sử dụng
+## 8. Troubleshooting
 
-| Thành phần | Model |
-|---|---|
-| Khung drone | F450 Quadcopter (kèm PDB) |
-| Động cơ | XXD A2212 1400KV Brushless ×4 |
-| Cánh quạt | 1045 (10×4.5") CW+CCW |
-| Flight Controller | F405 V3 Flytower Stack |
-| ESC | BLS 4-in-1 60A (tích hợp trong FC stack) |
-| GPS | M8N 8M (cho Loiter / RTL / GUIDED) |
-| Tay cầm | FlySky i6 (2.4G, 6 kênh) |
-| Receiver | FlySky FS-A8S (iBUS → FC) |
-| Companion computer | **Raspberry Pi 4 Model B 4GB** |
-| Camera | **Webcam Logitech C270 720p HD** |
-| Pin | LiPo 3S 2200mAh 45C, giắc XT60 |
-| Firmware FC | ArduCopter 4.7.3 (stable) |
-
-Xem chi tiết và sơ đồ kết nối: **[../fc-backup/README.md](../fc-backup/README.md)**
+| Symptom | Cause | Fix |
+|---|---|---|
+| Camera not found | Wrong device index / not connected | `v4l2-ctl --list-devices` |
+| `permission denied` on camera | User not in `video` group | `sudo usermod -aG video $USER`, re-login |
+| `permission denied` on `/dev/ttyACM0` | User not in `dialout` group | `sudo usermod -aG dialout $USER`, re-login |
+| Low FPS | Camera using YUYV instead of MJPG | Keep `--fourcc MJPG`; use `--tracker kcf` |
+| Headless mode never tracks | No `--auto-acquire` and no `--roi` | Add `--auto-acquire` |
+| `Unable to configure stream` | Camera busy | `pgrep -af python`, stop the other process |
+| `pymavlink is not installed` | Wrong interpreter | Use `.venv/bin/python` |
+| No commands despite target lock | Dry-run, disarmed, or not GUIDED | Add `--enable-control`; check mode/arming |
 
 ---
 
-## Giới hạn hiện tại
+## 9. Known limitations
 
-- Chỉ theo dõi **1 mục tiêu** tại một thời điểm
-- Không có cảm biến độ sâu — khoảng cách ước tính qua kích thước bbox trên ảnh
-- Chưa điều khiển độ cao (drone giữ cố định trong GUIDED mode)
-- P-controller thuần — ổn định cho demo, cần PID cho bay thực chiến
+- One target at a time.
+- No depth sensor: distance is inferred from bbox height; no camera intrinsics.
+- Altitude is held by the FC, not commanded by the tracker.
+- P controller only; no integral term or feed-forward.
+- `vehicle_state()` in `mavlink_out.py` performs a blocking heartbeat wait in
+  the send path (can stall the loop up to 2 s if the FC is silent).
+- No ACK/telemetry, link-quality monitoring, or automatic reconnect.
+- `--detect-every` is accepted but not implemented.
+- The MJPEG server is single-threaded and encodes every frame regardless of
+  clients.
+
+See [`../SYSTEM_OVERVIEW.md#8-known-limitations-and-tbds`](../SYSTEM_OVERVIEW.md#8-known-limitations-and-tbds).
+
+---
+
+## 10. Performance (measured in the project notes)
+
+| Configuration | Laptop | Pi 4 |
+|---|---|---|
+| CSRT 640×480 | ~14 fps | ~10–15 fps |
+| **KCF 640×480** | **~30 fps** | **~25 fps** |
+| YOLO async | ~16 fps | model/format dependent |
+| KCF + YOLO async | ~30 fps | ~25 fps |
+
+Use `--tracker kcf` on the Pi 4; the identity guard compensates for KCF's lower
+accuracy.
+
+---
+
+## 11. Related documentation
+
+- System overview: [`../SYSTEM_OVERVIEW.md`](../SYSTEM_OVERVIEW.md)
+- Pi deployment / systemd: [`PI_SETUP.md`](PI_SETUP.md)
+- FC firmware and parameters: [`../fc-backup/README.md`](../fc-backup/README.md)

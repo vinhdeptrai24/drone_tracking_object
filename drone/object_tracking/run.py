@@ -63,10 +63,8 @@ from tracker_app.objecttracker import (
     ObjectTracker,
     TrackState,
     YoloDetector,
-    bbox_center,
     draw_bbox,
     select_roi_interactive,
-    clamp_bbox,
 )
 from tracker_app.identity_guard import IdentityGuard, GuardStatus
 from tracker_app.recorder import FrameRecord, Recorder, Stats
@@ -117,6 +115,9 @@ def parse_args(argv=None):
     trk.add_argument("--tracker", default="csrt", choices=["csrt", "kcf", "mil"])
     trk.add_argument("--roi", default="",
                      help="initial box as x,y,w,h (skips the mouse selection)")
+    trk.add_argument("--auto-acquire", action="store_true",
+                     help="when no --roi is given, start on the largest detection "
+                          "(required for headless operation; no mouse is available)")
     trk.add_argument("--detector", default="none", choices=["none", "yolo"])
     trk.add_argument("--model", default="yolov8n.pt")
     trk.add_argument("--classes", default="person")
@@ -142,7 +143,6 @@ def parse_args(argv=None):
     g.add_argument("--desired-size", type=float, default=0.30)
     g.add_argument("--invert-yaw", action="store_true")
 
-    out = p.add_argument_group("output")
     guard = p.add_argument_group("identity guard")
     guard.add_argument("--identity-guard", action="store_true",
                        help="prevent tracker drifting to wrong person (needs --detector yolo)")
@@ -266,10 +266,11 @@ def main(argv=None) -> int:
 
     # ── detector ──────────────────────────────────────────────────────────
     detector = None
+    yolo = None
     if args.detector == "yolo":
         classes = tuple(c.strip() for c in args.classes.split(",") if c.strip())
-        _yolo = YoloDetector(args.model, classes, args.conf, args.imgsz)
-        detector = AsyncDetector(_yolo)
+        yolo = YoloDetector(args.model, classes, args.conf, args.imgsz)
+        detector = AsyncDetector(yolo)
         detector.start()
         print(f"detector: {args.model}  classes={classes}  (async thread)")
 
@@ -317,13 +318,17 @@ def main(argv=None) -> int:
 
     # ── initial target ─────────────────────────────────────────────────────
     bbox = parse_roi(args.roi)
+
+    # --auto-acquire: choose the largest detection once, at start-up. In
+    # headless mode there is no mouse, so this is the only way to begin.
+    if bbox is None and yolo is not None and args.auto_acquire:
+        bbox = yolo.largest(frame)
+        if bbox:
+            print(f"detector acquired {bbox}")
+
     # browse_mode = True when YOLO is active and no initial target is set
     browse_mode = (detector is not None) and (bbox is None)
 
-    if bbox is None and detector is not None and not browse_mode:
-        bbox = detector.largest(frame)
-        if bbox:
-            print(f"detector acquired {bbox}")
     if bbox is None and not args.headless and not browse_mode:
         bbox = _select_roi(frame)
         if bbox is None:
@@ -335,9 +340,17 @@ def main(argv=None) -> int:
     small = frame if scale == 1.0 else cv2.resize(frame, None, fx=scale, fy=scale)
     if scale != 1.0:
         print(f"tracking on {small.shape[1]}x{small.shape[0]} (scale {scale})")
+
+    # Kalman filter state (None until a target is selected). Initialised
+    # before the acquisition block so the first target keeps its filter.
+    kf = None
+    last_wh = (80, 180)   # last known w,h used for occlusion prediction
+
     if bbox:
         tracker.init(small, _scale_box(bbox, scale))
         browse_mode = False
+        if guard:
+            guard.register(frame, bbox)
         if not args.no_kalman:
             kf = KalmanBoxTracker(bbox, dt=1.0 / max(1, args.fps))
             last_wh = (bbox[2], bbox[3])
@@ -349,14 +362,9 @@ def main(argv=None) -> int:
     last_t = time.time()
     last_detect_try = 0.0
     frame_idx = 0
-    detect_frame_counter = 0
 
     # cached detections for browse mode (avoid running YOLO every single frame)
     cached_detections: list = []
-
-    # Kalman filter state (None until a target is selected)
-    kf = None
-    last_wh = (80, 180)   # last known w,h used for occlusion prediction
 
     gui_ok = not args.headless
     WIN = "tracker"
@@ -428,6 +436,20 @@ def main(argv=None) -> int:
                         print(f"tracking target at {hit}")
                     else:
                         print("clicked empty area — still in browse mode")
+
+                # Headless/autonomous: there is no mouse, so take the largest
+                # detection as soon as one appears. Also re-acquires after a
+                # target loss without operator input.
+                if args.auto_acquire and browse_mode and cached_detections:
+                    hit = max(cached_detections, key=lambda b: b[2] * b[3])
+                    tracker.init(small, _scale_box(hit, scale))
+                    browse_mode = False
+                    if guard:
+                        guard.register(frame, hit)
+                    if not args.no_kalman:
+                        kf = KalmanBoxTracker(hit, dt=1.0 / max(1, args.fps))
+                        last_wh = (hit[2], hit[3])
+                    print(f"auto-acquired target at {hit}")
 
                 # draw empty guidance for HUD consistency
                 from tracker_app.guidance import TargetError, ControlCommand
@@ -635,6 +657,9 @@ def main(argv=None) -> int:
         if rec:
             print(f"csv: {rec.csv_path}" +
                   (f"  video: {rec.video_path}" if rec.video_path else ""))
+            rec.close()
+        if link is not None:
+            link.close()
         source.release()
         if detector:
             detector.stop()

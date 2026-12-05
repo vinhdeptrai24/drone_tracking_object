@@ -1,0 +1,33 @@
+[Unit]
+Description=Drone object tracker (Raspberry Pi companion computer)
+Documentation=file:///home/pi/drone/object_tracking/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/drone/object_tracking
+Environment=PYTHONUNBUFFERED=1
+
+# --auto-acquire is required in headless mode (no mouse to click a target).
+# --enable-control only permits transmission; the FC still drops every setpoint
+# unless the vehicle is armed and in GUIDED.
+ExecStart=/home/pi/drone/object_tracking/.venv/bin/python run.py \
+    --source /dev/video0 \
+    --detector yolo \
+    --identity-guard \
+    --tracker kcf \
+    --headless \
+    --auto-acquire \
+    --stream-port 8080 \
+    --mavlink /dev/ttyACM0 \
+    --enable-control \
+    --record /home/pi/drone/object_tracking/runs
+
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

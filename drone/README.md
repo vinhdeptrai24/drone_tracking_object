@@ -1,0 +1,91 @@
+# Drone Object-Tracking Project
+
+A quadcopter that detects, tracks, and follows a person using a camera on a
+Raspberry Pi companion computer, with an STM32F405 flight controller running
+ArduCopter.
+
+The repository is split into two independent modules with one interface
+between them (MAVLink over USB):
+
+| Module | Hardware | Responsibility |
+|---|---|---|
+| [`fc-backup/`](fc-backup/) | F405 V3 (STM32F405) | Flight control, stabilization, motors/ESC, modes, failsafes |
+| [`object_tracking/`](object_tracking/) | Raspberry Pi 4 | Camera, detection, tracking, guidance, MAVLink output |
+
+Start with [`SYSTEM_OVERVIEW.md`](SYSTEM_OVERVIEW.md) for the hardware
+architecture, software boundaries, communication contract, and the complete
+object-following workflow.
+
+---
+
+## Quick start
+
+### Flight controller
+
+```bash
+cd fc-backup
+python3 tools/verify_artifacts.py       # RESULT: PASS
+```
+
+Flash `firmware/arducopter-4.7.3-omnibusf4pro.apj`, then load
+`params/params-final-4.7.3.param`. Full procedure: [`fc-backup/README.md`](fc-backup/README.md).
+
+### Raspberry Pi
+
+Follow [`object_tracking/PI_SETUP.md`](object_tracking/PI_SETUP.md): install
+OpenCV from Debian, create the venv with `--system-site-packages`, then install
+`pymavlink scipy ultralytics` (do **not** install `opencv-contrib-python` on the
+Pi; it would duplicate the system OpenCV).
+
+```bash
+cd object_tracking
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install pymavlink scipy ultralytics
+
+# Offline check (no camera, no FC)
+.venv/bin/python tools/selftest.py      # RESULT: PASS
+
+# Headless tracking, dry-run MAVLink
+.venv/bin/python run.py --source /dev/video0 --detector yolo \
+    --identity-guard --tracker kcf --headless --auto-acquire \
+    --stream-port 8080 --mavlink /dev/ttyACM0
+```
+
+Add `--enable-control` to transmit setpoints (armed + GUIDED only).
+Full procedure: [`object_tracking/README.md`](object_tracking/README.md) and
+[`object_tracking/PI_SETUP.md`](object_tracking/PI_SETUP.md).
+
+---
+
+## Safety
+
+- The companion computer never arms the vehicle and never changes flight mode.
+- The pilot selects GUIDED on CH6 and can retake control at any time.
+- `--enable-control` is off by default; commands are dry-run until explicitly enabled.
+- The FC drops all setpoints unless armed and in GUIDED.
+- Tracking is not a failsafe. Read the safety sections of the system overview
+  before flying.
+
+---
+
+## Repository layout
+
+```
+drone/
+├── README.md                 # this file
+├── SYSTEM_OVERVIEW.md        # system-level architecture and interface
+├── fc-backup/
+│   ├── README.md
+│   ├── firmware/             # APJ images + flash dump
+│   ├── params/               # parameter snapshots (final is authoritative)
+│   └── tools/verify_artifacts.py
+└── object_tracking/
+    ├── README.md
+    ├── PI_SETUP.md
+    ├── requirements.txt
+    ├── run.py
+    ├── tracker_app/          # vision, guidance, MAVLink, recording
+    ├── tools/                # selftest, preflight, diagnostics
+    ├── deploy/               # systemd unit
+    └── runs/                 # historical logs and recordings
+```
