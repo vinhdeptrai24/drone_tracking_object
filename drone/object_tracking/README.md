@@ -74,6 +74,25 @@ cd drone/object_tracking
 python -m venv .venv
 # Windows: .venv\Scripts\pip install -r requirements.txt
 # Linux:   .venv/bin/pip install -r requirements.txt
+
+# ultralytics pulls non-contrib opencv-python, which removes CSRT/KCF:
+# Windows: .venv\Scripts\pip uninstall -y opencv-python opencv-python-headless
+# Linux:   .venv/bin/pip uninstall -y opencv-python opencv-python-headless
+# Windows: .venv\Scripts\pip install opencv-contrib-python
+# Linux:   .venv/bin/pip install opencv-contrib-python
+```
+
+> **Use the venv interpreter for everything.** `python run.py` in a normal
+> shell uses the system Python and will fail with
+> `ModuleNotFoundError: No module named 'ultralytics'`. Run
+> `.venv/bin/python run.py ...` or activate the venv first:
+> `source .venv/bin/activate` (Linux) / `.venv\Scripts\activate` (Windows).
+
+Check the tracker build:
+
+```bash
+.venv/bin/python -c "import cv2; print(cv2.__version__, hasattr(cv2,'TrackerCSRT_create'))"
+# must print: <version> True
 ```
 
 ### Raspberry Pi
@@ -84,6 +103,10 @@ Follow [`PI_SETUP.md`](PI_SETUP.md). Summary:
 sudo apt install -y python3-opencv python3-numpy python3-venv
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install pymavlink scipy ultralytics
+
+# Replace the non-contrib OpenCV that ultralytics pulls in:
+.venv/bin/pip uninstall -y opencv-python opencv-python-headless
+.venv/bin/pip install opencv-contrib-python-headless
 ```
 
 ---
@@ -222,6 +245,9 @@ python -m py_compile run.py tracker_app/*.py tools/*.py
 | Headless mode never tracks | No `--auto-acquire` and no `--roi` | Add `--auto-acquire` |
 | `Unable to configure stream` | Camera busy | `pgrep -af python`, stop the other process |
 | `pymavlink is not installed` | Wrong interpreter | Use `.venv/bin/python` |
+| `ModuleNotFoundError: No module named 'ultralytics'` | Running the system Python, not the venv | `.venv/bin/python run.py ...` or `source .venv/bin/activate` |
+| `OpenCV build has no csrt tracker` | `opencv-python` (non-contrib) owns `cv2` | Uninstall it; install `opencv-contrib-python` (see Install) |
+| Qt `Cannot find font directory` warnings | The OpenCV wheel ships no fonts | Cosmetic; install `fonts-dejavu` or set `QT_QPA_FONTDIR` |
 | No commands despite target lock | Dry-run, disarmed, or not GUIDED | Add `--enable-control`; check mode/arming |
 
 ---

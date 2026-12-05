@@ -34,13 +34,15 @@ Flash `firmware/arducopter-4.7.3-omnibusf4pro.apj`, then load
 
 Follow [`object_tracking/PI_SETUP.md`](object_tracking/PI_SETUP.md): install
 OpenCV from Debian, create the venv with `--system-site-packages`, then install
-`pymavlink scipy ultralytics` (do **not** install `opencv-contrib-python` on the
-Pi; it would duplicate the system OpenCV).
+`pymavlink scipy ultralytics`. `ultralytics` pulls **non-contrib**
+`opencv-python`, which removes CSRT/KCF, so replace it with a contrib build:
 
 ```bash
 cd object_tracking
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install pymavlink scipy ultralytics
+.venv/bin/pip uninstall -y opencv-python opencv-python-headless
+.venv/bin/pip install opencv-contrib-python-headless
 
 # Offline check (no camera, no FC)
 .venv/bin/python tools/selftest.py      # RESULT: PASS

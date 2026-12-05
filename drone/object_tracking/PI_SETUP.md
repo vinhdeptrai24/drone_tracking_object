@@ -46,14 +46,29 @@ you do not need `opencv-contrib-python` inside the venv.
 cd ~/drone/object_tracking
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install pymavlink scipy ultralytics
+
+# ultralytics pulls non-contrib opencv-python, which shadows Debian's contrib
+# OpenCV and removes the CSRT/KCF trackers. Replace it with a contrib build:
+.venv/bin/pip uninstall -y opencv-python opencv-python-headless
+.venv/bin/pip install opencv-contrib-python-headless
 ```
 
 Verify:
 
 ```bash
-.venv/bin/python -c "import cv2; print(cv2.__version__)"
+.venv/bin/python -c "import cv2; print(cv2.__version__, hasattr(cv2,'TrackerCSRT_create'))"
+# -> e.g. 4.13.0 True
 .venv/bin/python -c "from scipy.optimize import linear_sum_assignment; print('scipy OK')"
 .venv/bin/python -c "import pymavlink; print('pymavlink OK')"
+.venv/bin/python -c "from ultralytics import YOLO; print('ultralytics OK')"
+```
+
+`TrackerCSRT_create` must print `True`. If it prints `False`, a non-contrib
+OpenCV package is still winning; run:
+
+```bash
+.venv/bin/pip uninstall -y opencv-python opencv-python-headless
+.venv/bin/pip install --force-reinstall opencv-contrib-python-headless
 ```
 
 YOLOv8n downloads `yolov8n.pt` on first use. For better Pi performance, export

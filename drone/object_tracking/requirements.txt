@@ -1,5 +1,5 @@
 # Required
-opencv-contrib-python>=4.5   # contrib needed for CSRT tracker
+opencv-contrib-python>=4.5   # contrib needed for CSRT/KCF trackers
 numpy>=1.21
 scipy>=1.9                    # Hungarian algorithm (linear_sum_assignment)
 
@@ -8,3 +8,15 @@ ultralytics>=8.0
 
 # MAVLink guidance output
 pymavlink>=2.4
+
+# IMPORTANT — OpenCV package conflict:
+# ultralytics declares opencv-python (non-contrib) as a dependency. If that
+# package provides cv2, the CSRT/KCF trackers are missing and tracking fails at
+# startup. After installing, make the contrib build the one that owns cv2:
+#
+#   pip uninstall -y opencv-python opencv-python-headless
+#   pip install "opencv-contrib-python>=4.5"
+#
+# On a headless Raspberry Pi, use opencv-contrib-python-headless instead.
+# Verify with:
+#   python -c "import cv2; print(cv2.__version__, hasattr(cv2,'TrackerCSRT_create'))"

@@ -12,6 +12,7 @@ Design notes
 
 from __future__ import annotations
 
+import sys
 import threading
 from dataclasses import dataclass
 from enum import Enum
@@ -49,7 +50,11 @@ def _make_tracker(kind: str):
                 return getter()
             except Exception:
                 continue
-    raise RuntimeError(f"OpenCV build has no {kind} tracker")
+    raise RuntimeError(
+        f"OpenCV build has no {kind} tracker. Install opencv-contrib-python "
+        "(not opencv-python); see requirements.txt. Check with: "
+        "python -c \"import cv2; print(cv2.__version__, hasattr(cv2,'TrackerCSRT_create'))\""
+    )
 
 
 def clamp_bbox(bbox: BBox, width: int, height: int) -> BBox:
@@ -130,7 +135,19 @@ class YoloDetector:
         imgsz: int = 416,
         device: str = "cpu",
     ) -> None:
-        from ultralytics import YOLO  # imported lazily: never required for CSRT
+        try:
+            from ultralytics import YOLO  # imported lazily: never required for CSRT
+        except ImportError as exc:
+            raise SystemExit(
+                "ultralytics is not installed for this interpreter:\n"
+                f"  {sys.executable}\n"
+                "Run with the project virtual environment instead:\n"
+                "  .venv/bin/python run.py ...\n"
+                "or activate it first:\n"
+                "  source .venv/bin/activate\n"
+                "Install with:\n"
+                "  .venv/bin/pip install ultralytics"
+            ) from exc
 
         self.model = YOLO(model)
         self.names = self.model.names
