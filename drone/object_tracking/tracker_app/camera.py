@@ -10,6 +10,7 @@ Everything downstream only sees ``read() -> (ok, frame_bgr)``.
 
 from __future__ import annotations
 
+import sys
 import time
 
 import cv2
@@ -49,7 +50,9 @@ class VideoSource:
             if not self.source.startswith(("rtsp://", "http://", "https://")):
                 self.is_live = False
 
-        self.cap = cv2.VideoCapture(target)
+        # DirectShow backend on Windows gives much better USB camera FPS
+        backend = cv2.CAP_DSHOW if (sys.platform == "win32" and isinstance(target, int)) else cv2.CAP_ANY
+        self.cap = cv2.VideoCapture(target, backend)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open video source {self.source!r}")
 

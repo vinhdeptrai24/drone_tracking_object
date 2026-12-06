@@ -12,6 +12,7 @@ SAFETY
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
 
@@ -42,6 +43,7 @@ class MavlinkLink:
         source_component: int = 190,
         dry_run: bool = True,
         send_hz: float = 10.0,
+        bypass_checks: bool = False,
     ) -> None:
         self.url = url
         self.source_system = source_system
@@ -52,6 +54,13 @@ class MavlinkLink:
         self._last_hb = 0.0
         self._conn = None
         self.history: list[SentCommand] = []
+        # Heartbeat cache — updated by background thread, never blocks main loop
+        self._cached_mode = -1
+        self._cached_armed = False
+        self._hb_lock = threading.Lock()
+        self._hb_thread: threading.Thread | None = None
+        self._hb_running = False
+        self.bypass_checks = bypass_checks
 
     # ------------------------------------------------------------------ setup
     def connect(self) -> "MavlinkLink":
@@ -68,14 +77,38 @@ class MavlinkLink:
         self._conn = mavutil.mavlink_connection(
             self.url, source_system=self.source_system, source_component=self.source_component
         )
-        # Do not block the tracker if the autopilot is not talking yet; we keep
-        # sending heartbeats and the first send() will simply be dropped.
-        try:
-            self._conn.wait_heartbeat(timeout=3)
-        except Exception:
-            print(f"warning: no heartbeat yet on {self.url}")
+        # Send our heartbeat first so the other side learns our UDP address,
+        # then start the background thread that keeps the cache fresh.
         self._heartbeat()
+        self._hb_running = True
+        self._hb_thread = threading.Thread(target=self._hb_worker, daemon=True)
+        self._hb_thread.start()
+        # Give the other side 3 s to reply; thread will store the first heartbeat.
+        t0 = time.time()
+        while time.time() - t0 < 3.0:
+            with self._hb_lock:
+                if self._cached_mode != -1:
+                    break
+            time.sleep(0.05)
+        else:
+            print(f"warning: no heartbeat yet on {self.url}")
         return self
+
+    def _hb_worker(self) -> None:
+        """Background thread: blocks on recv, updates cache — never touches main loop."""
+        while self._hb_running:
+            if self._conn is None:
+                time.sleep(0.1)
+                continue
+            try:
+                msg = self._conn.recv_match(type="HEARTBEAT", blocking=True, timeout=1.0)
+            except Exception:
+                time.sleep(0.1)
+                continue
+            if msg is not None:
+                with self._hb_lock:
+                    self._cached_mode = msg.custom_mode
+                    self._cached_armed = bool(msg.base_mode & 0x80)
 
     def _heartbeat(self) -> None:
         m = self._mavutil.mavlink
@@ -84,11 +117,9 @@ class MavlinkLink:
 
     # ------------------------------------------------------------------ state
     def vehicle_state(self) -> tuple[int, bool]:
-        """(custom_mode, armed) from the latest heartbeat."""
-        hb = self._conn.wait_heartbeat(timeout=2) if self._conn else None
-        if hb is None:
-            return -1, False
-        return hb.custom_mode, bool(hb.base_mode & 0x80)
+        """(custom_mode, armed) — instant, reads from background-thread cache."""
+        with self._hb_lock:
+            return self._cached_mode, self._cached_armed
 
     # ------------------------------------------------------------------ send
     def send(self, yaw_rate: float, forward: float, vertical: float = 0.0) -> SentCommand:
@@ -104,15 +135,16 @@ class MavlinkLink:
         if now - self._last_send < self.period:
             return SentCommand(now, yaw_rate, forward, False, "rate-limited")
 
-        mode, armed = self.vehicle_state()
-        if not armed:
-            cmd = SentCommand(now, yaw_rate, forward, False, "not armed")
-            self.history.append(cmd)
-            return cmd
-        if mode != GUIDED_MODE:
-            cmd = SentCommand(now, yaw_rate, forward, False, f"mode {mode} != GUIDED")
-            self.history.append(cmd)
-            return cmd
+        if not self.bypass_checks:
+            mode, armed = self.vehicle_state()
+            if not armed:
+                cmd = SentCommand(now, yaw_rate, forward, False, "not armed")
+                self.history.append(cmd)
+                return cmd
+            if mode != GUIDED_MODE:
+                cmd = SentCommand(now, yaw_rate, forward, False, f"mode {mode} != GUIDED")
+                self.history.append(cmd)
+                return cmd
 
         m = self._mavutil.mavlink
         self._conn.mav.set_position_target_local_ned_send(
@@ -133,6 +165,9 @@ class MavlinkLink:
         return cmd
 
     def close(self) -> None:
+        self._hb_running = False
+        if self._hb_thread:
+            self._hb_thread.join(timeout=2.0)
         if self._conn is not None:
             self._conn.close()
             self._conn = None
