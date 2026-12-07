@@ -33,20 +33,43 @@ try:
     from pymavlink import mavutil
 except ImportError:
     import sys as _sys
-    _sys.stderr.write("missing python dependencies for this tool.\n"
-                      "run it with the project venv:\n"
-                      "    ./.venv/bin/python tools/switch_check.py ...\n"
-                      "or activate it first:\n"
-                      "    source .venv/bin/activate\n")
-    raise SystemExit(2)
+
+    _sys.stderr.write(
+        "missing python dependencies for this tool.\n"
+        "run it with the project venv:\n"
+        "    ./.venv/bin/python tools/switch_check.py ...\n"
+        "or activate it first:\n"
+        "    source .venv/bin/activate\n"
+    )
+    raise SystemExit(2) from None
 
 
 MODES = {
-    0: "STABILIZE", 1: "ACRO", 2: "ALT_HOLD", 3: "AUTO", 4: "GUIDED", 5: "LOITER",
-    6: "RTL", 7: "CIRCLE", 9: "LAND", 11: "DRIFT", 13: "SPORT", 14: "FLIP",
-    15: "AUTOTUNE", 16: "POSHOLD", 17: "BRAKE", 18: "THROW", 19: "AVOID_ADSB",
-    20: "GUIDED_NOGPS", 21: "SMART_RTL", 22: "FLOWHOLD", 23: "FOLLOW", 24: "ZIGZAG",
-    25: "SYSTEMID", 26: "AUTOROTATE", 27: "AUTO_RTL",
+    0: "STABILIZE",
+    1: "ACRO",
+    2: "ALT_HOLD",
+    3: "AUTO",
+    4: "GUIDED",
+    5: "LOITER",
+    6: "RTL",
+    7: "CIRCLE",
+    9: "LAND",
+    11: "DRIFT",
+    13: "SPORT",
+    14: "FLIP",
+    15: "AUTOTUNE",
+    16: "POSHOLD",
+    17: "BRAKE",
+    18: "THROW",
+    19: "AVOID_ADSB",
+    20: "GUIDED_NOGPS",
+    21: "SMART_RTL",
+    22: "FLOWHOLD",
+    23: "FOLLOW",
+    24: "ZIGZAG",
+    25: "SYSTEMID",
+    26: "AUTOROTATE",
+    27: "AUTO_RTL",
 }
 
 # ArduPilot RC_Channel::read_6pos_switch thresholds
@@ -67,22 +90,26 @@ def mode_name(num: int) -> str:
 
 class Link:
     def __init__(self, port: str) -> None:
-        self.m = mavutil.mavlink_connection(port, baud=115200,
-                                            source_system=255, source_component=190)
-        self.m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS,
-                                  mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+        self.m = mavutil.mavlink_connection(
+            port, baud=115200, source_system=255, source_component=190
+        )
+        self.m.mav.heartbeat_send(
+            mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0
+        )
         self.m.wait_heartbeat(timeout=20)
-        self.m.mav.request_data_stream_send(self.m.target_system, self.m.target_component,
-                                            mavutil.mavlink.MAV_DATA_STREAM_ALL, 4, 1)
+        self.m.mav.request_data_stream_send(
+            self.m.target_system, self.m.target_component, mavutil.mavlink.MAV_DATA_STREAM_ALL, 4, 1
+        )
 
     def param(self, name: str):
         for _ in range(4):
-            self.m.mav.param_request_read_send(self.m.target_system, self.m.target_component,
-                                               name.encode(), -1)
+            self.m.mav.param_request_read_send(
+                self.m.target_system, self.m.target_component, name.encode(), -1
+            )
             t0 = time.time()
             while time.time() - t0 < 1.2:
-                msg = self.m.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.3)
-                if msg and msg.param_id.split('\x00')[0] == name:
+                msg = self.m.recv_match(type="PARAM_VALUE", blocking=True, timeout=0.3)
+                if msg and msg.param_id.split("\x00")[0] == name:
                     return msg.param_value
         return None
 
@@ -95,9 +122,9 @@ class Link:
             msg = self.m.recv_match(blocking=True, timeout=0.2)
             if not msg:
                 continue
-            if msg.get_type() == 'RC_CHANNELS':
+            if msg.get_type() == "RC_CHANNELS":
                 pwm = msg
-            elif msg.get_type() == 'HEARTBEAT' and msg.get_srcSystem() == self.m.target_system:
+            elif msg.get_type() == "HEARTBEAT" and msg.get_srcSystem() == self.m.target_system:
                 mode = msg.custom_mode
         return pwm, mode
 
@@ -112,8 +139,14 @@ def channel_value(pwm_msg, ch: int):
 def print_map(link: Link, ch: int, fltmodes: dict[int, float], current: int | None) -> None:
     print(f"mode switch channel: CH{ch}")
     print("  slot  PWM band        FLTMODE   mode")
-    bands = [(1, "  <1231"), (2, "1231-1360"), (3, "1361-1490"),
-             (4, "1491-1620"), (5, "1621-1749"), (6, " >=1750")]
+    bands = [
+        (1, "  <1231"),
+        (2, "1231-1360"),
+        (3, "1361-1490"),
+        (4, "1491-1620"),
+        (5, "1621-1749"),
+        (6, " >=1750"),
+    ]
     for slot, text in bands:
         val = fltmodes.get(slot)
         name = mode_name(int(val)) if val is not None else "?"
@@ -124,8 +157,10 @@ def print_map(link: Link, ch: int, fltmodes: dict[int, float], current: int | No
             mark = "  <- reachable"
         print(f"  {slot}     {text:<15} {name:<10}{mark}")
     if current is not None:
-        print(f"\ncurrent switch -> slot {band(current)} (PWM {current}) -> FLTMODE{band(current)} "
-              f"= {mode_name(int(fltmodes.get(band(current), -1)))}")
+        print(
+            f"\ncurrent switch -> slot {band(current)} (PWM {current}) -> FLTMODE{band(current)} "
+            f"= {mode_name(int(fltmodes.get(band(current), -1)))}"
+        )
 
 
 def scan(link: Link, ch: int, fltmodes: dict[int, float], seconds: float) -> int:
@@ -144,8 +179,10 @@ def scan(link: Link, ch: int, fltmodes: dict[int, float], seconds: float) -> int
             last_pwm = pwm
             if mode is not None:
                 observed.setdefault(slot, set()).add(mode)
-                print(f"  t={time.time() - t0:4.1f}s  PWM={pwm:4d}  slot {slot}  FC mode = {mode_name(mode)}",
-                      flush=True)
+                print(
+                    f"  t={time.time() - t0:4.1f}s  PWM={pwm:4d}  slot {slot}  FC mode = {mode_name(mode)}",
+                    flush=True,
+                )
 
     print("\nverified switch map:")
     ok = True
@@ -155,14 +192,17 @@ def scan(link: Link, ch: int, fltmodes: dict[int, float], seconds: float) -> int
         exp_name = mode_name(int(expected)) if expected is not None else "?"
         seen = ", ".join(mode_name(m) for m in sorted(modes))
         match = expected is not None and modes == {int(expected)}
-        print(f"  slot {slot}: expected {exp_name:<10} -> observed {seen:<10} "
-              + ("OK" if match else "MISMATCH"))
+        print(
+            f"  slot {slot}: expected {exp_name:<10} -> observed {seen:<10} "
+            + ("OK" if match else "MISMATCH")
+        )
         ok &= match
 
     reachable = set(observed)
     if reachable and reachable != {1, 4, 6}:
-        print(f"  note: observed slots {sorted(reachable)} — a 3-position switch normally "
-              f"uses 1/4/6")
+        print(
+            f"  note: observed slots {sorted(reachable)} — a 3-position switch normally uses 1/4/6"
+        )
     print("\nRESULT:", "switch map verified" if ok else "MISMATCH — fix FLTMODE params")
     return 0 if ok else 1
 
@@ -170,8 +210,13 @@ def scan(link: Link, ch: int, fltmodes: dict[int, float], seconds: float) -> int
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="verify the flight-mode switch")
     p.add_argument("--port", default="/dev/ttyACM0")
-    p.add_argument("--scan", type=float, default=0.0, metavar="SECONDS",
-                   help="record every switch position for this long, then verify")
+    p.add_argument(
+        "--scan",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="record every switch position for this long, then verify",
+    )
     p.add_argument("--watch", action="store_true", help="live table until Ctrl-C")
     args = p.parse_args(argv)
 
@@ -200,8 +245,10 @@ def main(argv=None) -> int:
                 expected = fltmodes.get(slot)
                 exp_name = mode_name(int(expected)) if expected is not None else "?"
                 ok = expected is not None and int(expected) == mode
-                line = (f"  PWM={pwm:4d}  slot {slot}  expected {exp_name:<10} "
-                        f"actual {mode_name(mode):<10} " + ("OK" if ok else "MISMATCH"))
+                line = (
+                    f"  PWM={pwm:4d}  slot {slot}  expected {exp_name:<10} "
+                    f"actual {mode_name(mode):<10} " + ("OK" if ok else "MISMATCH")
+                )
                 if line != last_mismatch:
                     print(line, flush=True)
                     last_mismatch = line
@@ -219,8 +266,10 @@ def main(argv=None) -> int:
     exp_name = mode_name(int(expected)) if expected is not None else "?"
     actual = mode_name(mode) if mode is not None else "?"
     ok = expected is not None and mode is not None and int(expected) == mode
-    print(f"now: PWM={pwm} slot {slot} -> expected {exp_name}, actual {actual} "
-          + ("OK" if ok else "MISMATCH"))
+    print(
+        f"now: PWM={pwm} slot {slot} -> expected {exp_name}, actual {actual} "
+        + ("OK" if ok else "MISMATCH")
+    )
     return 0 if ok else 1
 
 

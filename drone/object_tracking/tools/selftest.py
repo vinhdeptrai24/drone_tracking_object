@@ -61,8 +61,10 @@ def main() -> int:
     tracked = states == {"TRACKING"}
 
     print(f"tracker      : {'PASS' if tracked else 'FAIL'}  states={sorted(states)}")
-    print(f"accuracy     : mean centroid error {mean_err:.2f} px "
-          f"({'PASS' if mean_err < 5.0 else 'FAIL'})")
+    print(
+        f"accuracy     : mean centroid error {mean_err:.2f} px "
+        f"({'PASS' if mean_err < 5.0 else 'FAIL'})"
+    )
     ok_all &= tracked and mean_err < 5.0
 
     # Sign convention: target to the right must give positive (clockwise) yaw.
@@ -71,15 +73,18 @@ def main() -> int:
     cmd_r = guidance.command(guidance.error(right_box, frame), tracking=True)
     cmd_l = guidance.command(guidance.error(left_box, frame), tracking=True)
     sign_ok = cmd_r.yaw_rate > 0 and cmd_l.yaw_rate < 0
-    print(f"yaw signs    : right={cmd_r.yaw_rate:+.1f} deg/s left={cmd_l.yaw_rate:+.1f} deg/s "
-          f"({'PASS' if sign_ok else 'FAIL — use --invert-yaw'})")
+    print(
+        f"yaw signs    : right={cmd_r.yaw_rate:+.1f} deg/s left={cmd_l.yaw_rate:+.1f} deg/s "
+        f"({'PASS' if sign_ok else 'FAIL — use --invert-yaw'})"
+    )
     ok_all &= sign_ok
 
     # A target far away on screen should command forward motion.
     small_box = (W // 2 - 20, H // 2 - 20, 40, 40)
     fwd = guidance.command(guidance.error(small_box, frame), tracking=True).forward
-    print(f"approach     : small target -> forward={fwd:+.2f} m/s "
-          f"({'PASS' if fwd > 0 else 'FAIL'})")
+    print(
+        f"approach     : small target -> forward={fwd:+.2f} m/s ({'PASS' if fwd > 0 else 'FAIL'})"
+    )
     ok_all &= fwd > 0
 
     print("RESULT:", "PASS" if ok_all else "FAIL")

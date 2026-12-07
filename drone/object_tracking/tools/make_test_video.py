@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate a synthetic clip with a moving target, for offline tracker tests.
 
-    python tools/make_test_video.py /tmp/opencode/synthetic.mp4
+python tools/make_test_video.py /tmp/opencode/synthetic.mp4
 """
 
 from __future__ import annotations

@@ -37,7 +37,7 @@ class VideoSource:
         self.is_live = True
 
     # ------------------------------------------------------------------ open
-    def open(self) -> "VideoSource":
+    def open(self) -> VideoSource:
         if self.source.lower() in {"picam", "picamera", "libcamera"}:
             self._open_picam()
             return self
@@ -51,7 +51,9 @@ class VideoSource:
                 self.is_live = False
 
         # DirectShow backend on Windows gives much better USB camera FPS
-        backend = cv2.CAP_DSHOW if (sys.platform == "win32" and isinstance(target, int)) else cv2.CAP_ANY
+        backend = (
+            cv2.CAP_DSHOW if (sys.platform == "win32" and isinstance(target, int)) else cv2.CAP_ANY
+        )
         self.cap = cv2.VideoCapture(target, backend)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open video source {self.source!r}")
@@ -108,7 +110,7 @@ class VideoSource:
             self.cap.release()
             self.cap = None
 
-    def __enter__(self) -> "VideoSource":
+    def __enter__(self) -> VideoSource:
         return self.open()
 
     def __exit__(self, *exc) -> None:
