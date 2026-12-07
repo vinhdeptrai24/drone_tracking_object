@@ -34,12 +34,15 @@ try:
     from pymavlink.DFReader import DFReader_binary
 except ImportError:
     import sys as _sys
-    _sys.stderr.write("missing python dependencies for this tool.\n"
-                      "run it with the project venv:\n"
-                      "    ./.venv/bin/python tools/diag_log.py ...\n"
-                      "or activate it first:\n"
-                      "    source .venv/bin/activate\n")
-    raise SystemExit(2)
+
+    _sys.stderr.write(
+        "missing python dependencies for this tool.\n"
+        "run it with the project venv:\n"
+        "    ./.venv/bin/python tools/diag_log.py ...\n"
+        "or activate it first:\n"
+        "    source .venv/bin/activate\n"
+    )
+    raise SystemExit(2) from None
 
 
 EV_ARMED = 10
@@ -58,14 +61,16 @@ FS_EVENTS = {
 def download_newest(port: str, out_dir: str, chunk: int = 200) -> str:
     os.makedirs(out_dir, exist_ok=True)
     m = mavutil.mavlink_connection(port, baud=115200, source_system=255, source_component=190)
-    m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+    m.mav.heartbeat_send(
+        mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0
+    )
     m.wait_heartbeat(timeout=20)
 
     m.mav.log_request_list_send(m.target_system, m.target_component, 0, 0xFFFF)
     entries = {}
     t0 = time.time()
     while time.time() - t0 < 8:
-        msg = m.recv_match(type='LOG_ENTRY', blocking=True, timeout=1)
+        msg = m.recv_match(type="LOG_ENTRY", blocking=True, timeout=1)
         if msg:
             entries[msg.id] = msg
     if not entries:
@@ -86,15 +91,15 @@ def download_newest(port: str, out_dir: str, chunk: int = 200) -> str:
         t_start = time.time()
         while off < size:
             if time.time() - t_start > 3600:
-                print("timeout, keeping partial log") ; break
-            m.mav.log_request_data_send(m.target_system, m.target_component,
-                                        newest.id, off, chunk)
+                print("timeout, keeping partial log")
+                break
+            m.mav.log_request_data_send(m.target_system, m.target_component, newest.id, off, chunk)
             got = False
             t1 = time.time()
             while time.time() - t1 < 2:
-                msg = m.recv_match(type='LOG_DATA', blocking=True, timeout=0.5)
+                msg = m.recv_match(type="LOG_DATA", blocking=True, timeout=0.5)
                 if msg and msg.id == newest.id and msg.ofs == off:
-                    data = bytes(msg.data[:msg.count])
+                    data = bytes(msg.data[: msg.count])
                     fh.write(data)
                     fh.flush()
                     off += len(data)
@@ -130,23 +135,36 @@ def analyse(path: str, want_csv: bool = False) -> int:
         if us:
             first_us = first_us or us
             last_us = us
-        if t == 'ATT':
+        if t == "ATT":
             rows.append({"us": us, "type": t, "roll": m.Roll, "pitch": m.Pitch, "yaw": m.Yaw})
-        elif t == 'RCOU':
-            rows.append({"us": us, "type": t,
-                         "c1": getattr(m, "C1", 0), "c2": getattr(m, "C2", 0),
-                         "c3": getattr(m, "C3", 0), "c4": getattr(m, "C4", 0)})
-        elif t == 'CTUN':
+        elif t == "RCOU":
+            rows.append(
+                {
+                    "us": us,
+                    "type": t,
+                    "c1": getattr(m, "C1", 0),
+                    "c2": getattr(m, "C2", 0),
+                    "c3": getattr(m, "C3", 0),
+                    "c4": getattr(m, "C4", 0),
+                }
+            )
+        elif t == "CTUN":
             thr = getattr(m, "ThO", None)
             if thr is None:
                 thr = getattr(m, "ThOut", None)
             rows.append({"us": us, "type": t, "thr": thr, "alt": getattr(m, "Alt", None)})
-        elif t == 'BAT':
-            rows.append({"us": us, "type": t,
-                         "volt": getattr(m, "Volt", None), "curr": getattr(m, "Curr", None)})
-        elif t == 'MODE':
+        elif t == "BAT":
+            rows.append(
+                {
+                    "us": us,
+                    "type": t,
+                    "volt": getattr(m, "Volt", None),
+                    "curr": getattr(m, "Curr", None),
+                }
+            )
+        elif t == "MODE":
             modes.append((us, getattr(m, "Mode", "?")))
-        elif t == 'EV':
+        elif t == "EV":
             ident = getattr(m, "Id", -1)
             events.append((us, ident))
             if ident == EV_ARMED:
@@ -155,7 +173,7 @@ def analyse(path: str, want_csv: bool = False) -> int:
             elif ident == EV_DISARMED and armed:
                 armed = False
                 armed_windows.append((arm_start, us))
-        elif t == 'MSG':
+        elif t == "MSG":
             msgs.append((us, getattr(m, "Message", "")))
 
     if armed and arm_start:
@@ -170,8 +188,11 @@ def analyse(path: str, want_csv: bool = False) -> int:
         return w[0] <= us <= w[1]
 
     # ---------- rest pose (while disarmed) ----------
-    pre = [r for r in rows if r["type"] == 'ATT'
-           and not any(in_window(r["us"], w) for w in armed_windows)]
+    pre = [
+        r
+        for r in rows
+        if r["type"] == "ATT" and not any(in_window(r["us"], w) for w in armed_windows)
+    ]
     if pre:
         n = len(pre)
         r_mean = sum(x["roll"] for x in pre) / n
@@ -184,15 +205,19 @@ def analyse(path: str, want_csv: bool = False) -> int:
     # ---------- per armed window ----------
     for i, w in enumerate(armed_windows, 1):
         seg = [r for r in rows if in_window(r["us"], w)]
-        att = [r for r in seg if r["type"] == 'ATT']
-        rco = [r for r in seg if r["type"] == 'RCOU']
-        ctu = [r for r in seg if r["type"] == 'CTUN']
-        bat = [r for r in seg if r["type"] == 'BAT']
+        att = [r for r in seg if r["type"] == "ATT"]
+        rco = [r for r in seg if r["type"] == "RCOU"]
+        ctu = [r for r in seg if r["type"] == "CTUN"]
+        bat = [r for r in seg if r["type"] == "BAT"]
         print(f"\n--- armed window {i}: {(w[1] - w[0]) / 1e6:.1f} s ---")
         if att:
-            print("  attitude : roll %+.1f..%+.1f  pitch %+.1f..%+.1f"
-                  % (min(x["roll"] for x in att), max(x["roll"] for x in att),
-                     min(x["pitch"] for x in att), max(x["pitch"] for x in att)))
+            roll_lo, roll_hi = min(x["roll"] for x in att), max(x["roll"] for x in att)
+            pitch_lo = min(x["pitch"] for x in att)
+            pitch_hi = max(x["pitch"] for x in att)
+            print(
+                f"  attitude : roll {roll_lo:+.1f}..{roll_hi:+.1f}  "
+                f"pitch {pitch_lo:+.1f}..{pitch_hi:+.1f}"
+            )
         if ctu:
             thrs = [x["thr"] for x in ctu if x["thr"] is not None]
             if thrs:
@@ -203,7 +228,9 @@ def analyse(path: str, want_csv: bool = False) -> int:
             vs = [x["volt"] for x in bat if x["volt"]]
             cs = [x["curr"] for x in bat if x["curr"] is not None]
             if vs:
-                print(f"  battery  : {max(vs):.2f} -> {min(vs):.2f} V   peak {max(cs or [0]):.1f} A")
+                print(
+                    f"  battery  : {max(vs):.2f} -> {min(vs):.2f} V   peak {max(cs or [0]):.1f} A"
+                )
                 if max(vs) - min(vs) > 0.8:
                     print("  ! pack sagged > 0.8 V — weak pack or bad connector")
         if rco and ctu:
@@ -219,8 +246,14 @@ def analyse(path: str, want_csv: bool = False) -> int:
                 vals = [rc["c1"], rc["c2"], rc["c3"], rc["c4"]]
                 spread = max(vals) - min(vals)
                 scale = 100.0 if thr <= 1.0 else 10.0 if thr <= 100 else 1.0
-                print(f"  mix @ {thr * scale:3.0f}% (max thrust in window): {vals}  spread {spread} us"
-                      + ("   ! saturated mix — attitude fight or thrust imbalance" if spread > 200 else ""))
+                print(
+                    f"  mix @ {thr * scale:3.0f}% (max thrust in window): {vals}  spread {spread} us"
+                    + (
+                        "   ! saturated mix — attitude fight or thrust imbalance"
+                        if spread > 200
+                        else ""
+                    )
+                )
 
     # ---------- events / text ----------
     if events:
@@ -228,13 +261,19 @@ def analyse(path: str, want_csv: bool = False) -> int:
         if fs:
             print("\nfailsafe events:")
             for us, name in fs:
-                print(f"  t={ (us - first_us) / 1e6:6.1f}s  {name}")
+                print(f"  t={(us - first_us) / 1e6:6.1f}s  {name}")
     if modes:
         print("\nmode changes:")
         for us, name in modes:
             print(f"  t={(us - first_us) / 1e6:6.1f}s  {name}")
-    interesting = [m for m in msgs if any(k in m[1] for k in
-                                          ("EKF", "failsafe", "Failsafe", "Motor", "calibrat", "Crash", "thrust"))]
+    interesting = [
+        m
+        for m in msgs
+        if any(
+            k in m[1]
+            for k in ("EKF", "failsafe", "Failsafe", "Motor", "calibrat", "Crash", "thrust")
+        )
+    ]
     if interesting:
         print("\nnotable messages:")
         for us, text in interesting[-15:]:
@@ -253,9 +292,15 @@ def analyse(path: str, want_csv: bool = False) -> int:
             fh.write("t_s,roll,pitch,thr,alt,c1,c2,c3,c4,volt,curr\n")
             for us in sorted(series):
                 s = series[us]
-                fh.write("%.3f,%s\n" % ((us - first_us) / 1e6, ",".join(
-                    "" if s.get(k) is None else f"{s[k]:.4f}" if isinstance(s.get(k), float) else str(s.get(k))
-                    for k in ("roll", "pitch", "thr", "alt", "c1", "c2", "c3", "c4", "volt", "curr"))))
+                cols = ",".join(
+                    ""
+                    if s.get(k) is None
+                    else f"{s[k]:.4f}"
+                    if isinstance(s.get(k), float)
+                    else str(s.get(k))
+                    for k in ("roll", "pitch", "thr", "alt", "c1", "c2", "c3", "c4", "volt", "curr")
+                )
+                fh.write(f"{(us - first_us) / 1e6:.3f},{cols}\n")
         print(f"\ncsv: {out}")
     return 0
 
@@ -263,7 +308,9 @@ def analyse(path: str, want_csv: bool = False) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="download + diagnose a dataflash log")
     p.add_argument("logfile", nargs="?", help=".bin log to analyse")
-    p.add_argument("--download", action="store_true", help="download the newest log from /dev/ttyACM0")
+    p.add_argument(
+        "--download", action="store_true", help="download the newest log from /dev/ttyACM0"
+    )
     p.add_argument("--port", default="/dev/ttyACM0")
     p.add_argument("--out", default="runs/logs")
     p.add_argument("--csv", action="store_true", help="also write a time-series CSV")

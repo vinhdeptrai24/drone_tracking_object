@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""Drone MAVLink simulator (TCP) — nhận lệnh từ tracker và in ra terminal.
+"""Drone MAVLink simulator over TCP — receives tracker setpoints and prints them.
 
-Chạy script này trước trong terminal 1:
+Run this first in terminal 1::
+
     python tools/mavlink_sim.py
 
-Sau đó chạy tracker trong terminal 2:
-    python run.py --source 1 --detector yolo --tracker kcf \
-        --mavlink tcp:127.0.0.1:14550 --enable-control --bypass-arm-check
+Then run the tracker in terminal 2::
+
+    python run.py --source 1 --detector yolo --tracker kcf \\
+        --mavlink tcp:127.0.0.1:14550 --enable-control
+
+The simulator answers with a 1 Hz ``HEARTBEAT`` that reports **armed** and
+**GUIDED** (override with ``--disarmed`` / ``--mode``), so the tracker's safety
+gate can be exercised end-to-end without a flight controller and without
+``--bypass-arm-check``.
 """
 
 from __future__ import annotations
 
+import argparse
 import math
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -21,10 +30,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink2
 
-PORT = 14550
+DEFAULT_PORT = 14550
+GUIDED_MODE = 4
+HEARTBEAT_HZ = 1.0
 
 
-def handle_client(conn: socket.socket, addr) -> None:
+def _heartbeat_loop(conn: socket.socket, armed: bool, mode: int, stop: threading.Event) -> None:
+    """Send a flight-controller heartbeat so the tracker's safety gate passes."""
+    mav = mavlink2.MAVLink(None)
+    base_mode = mavlink2.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+    if armed:
+        base_mode |= mavlink2.MAV_MODE_FLAG_SAFETY_ARMED
+    msg = mavlink2.MAVLink_heartbeat_message(
+        type=mavlink2.MAV_TYPE_QUADROTOR,
+        autopilot=mavlink2.MAV_AUTOPILOT_ARDUPILOTMEGA,
+        base_mode=base_mode,
+        custom_mode=mode,
+        system_status=mavlink2.MAV_STATE_ACTIVE,
+        mavlink_version=3,
+    )
+    payload = msg.pack(mav)
+    while not stop.is_set():
+        try:
+            conn.sendall(payload)
+        except OSError:
+            break
+        stop.wait(1.0 / HEARTBEAT_HZ)
+
+
+def handle_client(conn: socket.socket, addr, armed: bool, mode: int) -> None:
+    """Parse tracker setpoints until the client disconnects."""
     mav = mavlink2.MAVLink(None)
     mav.robust_parsing = True
     t0 = time.time()
@@ -32,18 +67,24 @@ def handle_client(conn: socket.socket, addr) -> None:
     print(f"{'Time':>6}  {'yaw_rate':>10}  {'forward':>9}  note")
     print("-" * 50, flush=True)
 
+    stop = threading.Event()
+    hb_thread = threading.Thread(
+        target=_heartbeat_loop, args=(conn, armed, mode, stop), daemon=True
+    )
+    hb_thread.start()
+
     conn.settimeout(1.0)
     try:
         while True:
             try:
                 data = conn.recv(1024)
-            except socket.timeout:
+            except TimeoutError:
                 continue
             if not data:
                 break
             try:
                 msgs = mav.parse_buffer(data)
-            except Exception:
+            except Exception:  # noqa: BLE001 - garbage on the wire is not fatal
                 continue
             if not msgs:
                 continue
@@ -59,28 +100,50 @@ def handle_client(conn: socket.socket, addr) -> None:
                         note = "← hover"
                     elif abs(yaw_deg) > 25:
                         note = "← hard yaw"
-                    print(f"{elapsed:6.1f}s  {yaw_deg:>+8.1f} °/s  {fwd:>+7.2f} m/s  {note}",
-                          flush=True)
-    except Exception as e:
-        print(f"Connection closed: {e}", flush=True)
+                    print(
+                        f"{elapsed:6.1f}s  {yaw_deg:>+8.1f} °/s  {fwd:>+7.2f} m/s  {note}",
+                        flush=True,
+                    )
+    except Exception as exc:  # noqa: BLE001 - report and close
+        print(f"Connection closed: {exc}", flush=True)
     finally:
+        stop.set()
         conn.close()
         print("Tracker disconnected.", flush=True)
 
 
-def main() -> None:
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description="MAVLink tracker simulator")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--mode",
+        type=int,
+        default=GUIDED_MODE,
+        help="custom_mode reported in HEARTBEAT (4 = GUIDED)",
+    )
+    parser.add_argument(
+        "--disarmed",
+        action="store_true",
+        help="report the vehicle as disarmed (tests the safety gate)",
+    )
+    args = parser.parse_args(argv)
+
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", PORT))
+    srv.bind(("0.0.0.0", args.port))
     srv.listen(1)
 
     print("=== MAVLink drone simulator (TCP) ===")
-    print(f"Waiting for tracker on TCP port {PORT} ...", flush=True)
+    print(
+        f"Waiting for tracker on TCP port {args.port} "
+        f"(armed={not args.disarmed}, mode={args.mode}) ...",
+        flush=True,
+    )
 
     while True:
         conn, addr = srv.accept()
-        handle_client(conn, addr)
-        print(f"\nWaiting for next connection ...", flush=True)
+        handle_client(conn, addr, armed=not args.disarmed, mode=args.mode)
+        print("\nWaiting for next connection ...", flush=True)
 
 
 if __name__ == "__main__":

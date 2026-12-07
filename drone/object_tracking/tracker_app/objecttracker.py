@@ -12,16 +12,17 @@ Design notes
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
-from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
 
-BBox = Tuple[int, int, int, int]  # x, y, w, h
+logger = logging.getLogger(__name__)
+
+BBox = tuple[int, int, int, int]  # x, y, w, h
 
 
 class TrackState(str, Enum):
@@ -113,6 +114,11 @@ class ObjectTracker:
     def bbox(self) -> BBox | None:
         return self._bbox
 
+    @property
+    def misses(self) -> int:
+        """Number of consecutive frames where the correlation tracker missed."""
+        return self._misses
+
     def reset(self) -> None:
         self._tracker = None
         self._bbox = None
@@ -165,7 +171,9 @@ class YoloDetector:
         out: list[BBox] = []
         if res.boxes is None:
             return out
-        for box, cls in zip(res.boxes.xyxy.cpu().numpy(), res.boxes.cls.cpu().numpy()):
+        for box, cls in zip(
+            res.boxes.xyxy.cpu().numpy(), res.boxes.cls.cpu().numpy(), strict=False
+        ):
             if int(cls) not in self.wanted:
                 continue
             x1, y1, x2, y2 = box
@@ -198,14 +206,14 @@ class AsyncDetector:
         adet.stop()
     """
 
-    def __init__(self, detector: "YoloDetector") -> None:
+    def __init__(self, detector: YoloDetector) -> None:
         self._det = detector
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._pending: Optional[object] = None   # frame waiting to be processed
-        self._result: List[BBox] = []
+        self._pending: object | None = None  # frame waiting to be processed
+        self._result: list[BBox] = []
         self._running = False
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         self._running = True
@@ -219,14 +227,14 @@ class AsyncDetector:
         if self._thread:
             self._thread.join(timeout=2.0)
 
-    def submit(self, frame) -> List[BBox]:
+    def submit(self, frame) -> list[BBox]:
         """Submit a new frame for detection; return the last completed result immediately."""
         with self._cond:
             self._pending = frame.copy()
             self._cond.notify_all()
             return list(self._result)
 
-    def latest(self) -> List[BBox]:
+    def latest(self) -> list[BBox]:
         """Return the last completed detection result without submitting a new frame."""
         with self._lock:
             return list(self._result)
@@ -241,7 +249,11 @@ class AsyncDetector:
                 frame = self._pending
                 self._pending = None
             # run YOLO outside the lock so submit() never waits for it
-            boxes = self._det.detect(frame)
+            try:
+                boxes = self._det.detect(frame)
+            except Exception as exc:  # noqa: BLE001 - keep worker alive
+                logger.warning("async detector inference error: %s", exc)
+                continue
             with self._lock:
                 self._result = boxes
 
