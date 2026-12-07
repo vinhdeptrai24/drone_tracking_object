@@ -46,7 +46,7 @@ wire protocol described in §4. There is deliberately no shared code package.
 | Camera | Logitech C270 (720p, 55° FOV) | USB UVC; CSI camera also supported by code |
 | Flight battery | LiPo 3S 2200 mAh 45C, XT60 | 9.9–12.6 V operating range |
 | Pi power (flight) | 5 V 3 A BEC on the F405 V3 stack | Bench setup uses a 5 V 3 A Type-C supply |
-| Operator display | Laptop browser | MJPEG over the Pi's network (`:8080`) |
+| Operator display | Laptop | H.264 over RTP/UDP (`:5600`) plus HTTP control UI (`:8080`) |
 
 ### 2.2 Interfaces
 
@@ -57,7 +57,7 @@ wire protocol described in §4. There is deliberately no shared code package.
 | FC | 4-in-1 ESC | S1–S4 | DShot150 (`MOT_PWM_TYPE=5`) |
 | FC | Raspberry Pi | USB (FC USB port) | CDC ACM `/dev/ttyACM0`, MAVLink 2 |
 | Raspberry Pi | Camera | USB | UVC, MJPG 640×480 @ 30 fps requested |
-| Raspberry Pi | Laptop | Wi-Fi/Ethernet | HTTP MJPEG stream on port 8080 |
+| Raspberry Pi | Laptop | Wi-Fi/Ethernet | H.264/RTP video on UDP 5600; HTTP control on 8080 |
 
 > **Constraint discovered from the hardware:** the pad `S` is wired to USART6
 > RX, so SERIAL3 is reserved for the RC receiver. The companion computer
@@ -99,7 +99,8 @@ flowchart LR
 
     PI["Raspberry Pi 4B 4GB"] -- "USB CDC / MAVLink 2" --> AP
     CAM["Logitech C270"] -- "USB video" --> PI
-    LAPTOP["Operator laptop"] -. "HTTP MJPEG :8080" .-> PI
+    LAPTOP["Operator laptop"] -. "H.264 RTP/UDP :5600" .-> PI
+    LAPTOP -. "HTTP control :8080" .-> PI
 ```
 
 ---
@@ -134,8 +135,8 @@ The maintained FC artifacts are the flashed image and the parameter set. See
 | Smoothing | `tracker_app/kalman_tracker.py` | Constant-velocity Kalman filter, occlusion prediction |
 | Identity guard | `tracker_app/identity_guard.py` | Hungarian assignment + HSV histogram re-identification |
 | Guidance | `tracker_app/guidance.py` | Pixel error → yaw-rate / forward velocity (P controller) |
-| FC link | `tracker_app/mavlink_out.py` | MAVLink 2 output, dry-run default, GUIDED/armed gate |
-| Streaming | `tracker_app/streamer.py` | MJPEG HTTP server for the operator laptop |
+| FC link | `tracker_app/mavlink_out.py` | MAVLink 2 output, dry-run default, GUIDED/armed gate, heartbeat monitor + reconnect |
+| Streaming | `tracker_app/streamer.py` | H.264 RTP/UDP sender + HTTP click/reset/status server |
 | Recording | `tracker_app/recorder.py` | Per-frame CSV + annotated MP4 |
 | Operator tools | `tools/*.py` | Self-test, preflight, mode-switch check, dataflash diagnostics |
 
@@ -226,16 +227,26 @@ diagnostics, not part of the tracking control loop.
 `mavlink_out.py` sends:
 
 - frame: `MAV_FRAME_BODY_NED` (8) — body-relative, +x forward, +y right, +z down;
-- `type_mask = 1599` (`0b11000111111`):
-  - bits 0–2 position: **ignored** (7),
-  - bits 3–5 velocity: **used** (0),
-  - bits 6–8 acceleration: **ignored** (56),
-  - bit 9 force: **ignored** (512),
-  - bit 10 yaw: **ignored** (1024),
-  - bit 11 yaw-rate: **used** (0);
+- `type_mask = 1479` (`0b10111000111`):
+
+  | Bits | Field | Mask bit | Effect |
+  |---|---|---|---|
+  | 0–2 | position x, y, z | 7 | **ignored** |
+  | 3–5 | velocity vx, vy, vz | 0 | **used** |
+  | 6–8 | acceleration ax, ay, az | 448 | **ignored** |
+  | 9 | `FORCE_SET` | 0 | **not** force control (must stay 0) |
+  | 10 | yaw | 1024 | **ignored** |
+  | 11 | yaw-rate | 0 | **used** |
+
 - `vx = forward` (m/s, body +x), `vy = 0`, `vz = vertical` (always 0 today);
 - `yaw_rate` converted from deg/s to rad/s;
-- `time_boot_ms = 0`.
+- `time_boot_ms` = milliseconds since the link was opened (monotonic).
+
+> **Regression fixed in the 2026-12 audit:** the previous mask was `1599`
+> (`0b11000111111`). It set bit 9 (`FORCE_SET`) — which makes ArduCopter treat
+> the message as a force setpoint and reject/ignore it — and it ignored the
+> *velocity* bits 3–5 while enabling the *acceleration* bits. The corrected
+> mask is `1479`. `tests/test_tracker_suite.py` now asserts every bit.
 
 > **TBD:** ArduCopter 4.7 acceptance of `MAV_FRAME_BODY_NED` for velocity
 > setpoints must be confirmed in SITL or a props-off bench test before the
@@ -260,23 +271,41 @@ Stabilize or Loiter.
   the FC is silent; early commands are then dropped by the armed/mode gate.
 - Commands are fire-and-forget: there is no ACK, sequence number, or timestamp
   correlation, so the Pi cannot prove that a setpoint was accepted.
-- `MavlinkLink.history` keeps every attempt (including drop reason) in RAM; it
-  is unbounded for the life of the process.
-- **Known issue (not changed in this restructure):** `vehicle_state()` calls
-  `wait_heartbeat(timeout=2)` inside `send()`, which can stall the vision loop
-  for up to 2 s when the FC is silent. A non-blocking heartbeat cache is
-  recommended (§8).
-- There is **no automatic reconnect**. If the USB link drops, the tracker keeps
-  running but commands are dropped; restarting the service reconnects.
+- The heartbeat is read by a **background thread** and cached, so the vision
+  loop never blocks on the serial port. The cache expires after
+  `hb_timeout = 3 s`: if no FC heartbeat arrives, `vehicle_state()` returns
+  `(-1, False)` and every command is dropped with reason `heartbeat timeout`.
+- Serial read/write errors are caught, the connection is closed, and the
+  background thread retries `mavlink_connection()` every 2 s. A USB replug or
+  a transient `EIO` therefore recovers without restarting the service.
+- `MavlinkLink.history` is a bounded `deque` (1000 entries), so memory does not
+  grow without limit on a long flight.
+- Heartbeats from other GCS components and from the Pi's own system ID are
+  ignored, so a second ground station cannot spoof the armed/mode gate.
+
+### 4.5.1 Target-loss and shutdown behaviour (companion side)
+
+| Event | Companion action |
+|---|---|
+| Tracker misses but the Kalman filter is still predicting | predicted setpoint for at most `--kalman-occlusion` frames (default 5, ≈0.2 s) |
+| `TrackState.LOST`, identity guard `LOST`, manual reset, pause, browse mode | **immediate** `vx=vy=vz=0`, `yaw_rate=0` setpoint |
+| Process exit (`SIGINT`/`SIGTERM`, end of stream, ctrl-c) | final zero-velocity setpoint, then the MAVLink port is closed |
+| Setpoint goes from non-zero to zero | the 10 Hz rate limit is bypassed so the stop is not dropped |
+
+The zero-velocity command is sent at 10 Hz for as long as the vehicle is
+**armed and in GUIDED**; if either gate fails the command is not transmitted
+and the FC applies its own `GUID_TIMEOUT` policy.
+
 
 ### 4.6 Communication-loss behaviour
 
 | Failure | Observed/configured behaviour | Status |
 |---|---|---|
 | Pi → FC link lost while GUIDED | FC stops receiving setpoints. `GUID_TIMEOUT=3` s applies. | Exact post-timeout behaviour **TBD** — verify in SITL/flight |
-| FC → Pi link lost | No new heartbeats; `vehicle_state()` returns `(-1, False)` or blocks; commands are dropped. | Known |
+| Tracker loses the target | Pi immediately sends `vx=vy=vz=0`, `yaw_rate=0` (§4.5.1) | Implemented |
+| FC → Pi link lost | Heartbeat cache expires after 3 s; `vehicle_state()` returns `(-1, False)`; commands are dropped and the serial link is reopened every 2 s | Implemented |
 | FC GCS failsafe | `FS_GCS_ENABLE=0` — **disabled** | Known, must be a conscious decision |
-| RC link lost | `FS_THR_ENABLE=3`, threshold 975 µs | ArduPilot-defined |
+| RC link lost | `FS_THR_ENABLE=3`, threshold 975 µs (`RC3_MIN=995`, so valid low throttle does not trip it) | ArduPilot-defined — verify the FS-A8S failsafe mode on the bench |
 | Battery low / critical | 10.5 V / 10.0 V, action 1 (RTL) | Configured |
 | EKF / crash checks | `FS_EKF_ACTION=1`, `FS_CRASH_CHECK=1` | Configured |
 
@@ -381,14 +410,25 @@ flowchart TD
 
 CH6 selects the ArduPilot flight-mode slot:
 
-| CH6 position | FLTMODE slot | Mode | Role |
-|---|---|---|---|
-| Down (≈1000 µs) | FLTMODE1 = 0 | Stabilize | Manual; tracking commands ignored |
-| Middle (≈1500 µs) | FLTMODE3 = 5 | Loiter | GPS position hold; manual |
-| Up (≈2000 µs) | FLTMODE6 = 4 | GUIDED | Accepts Pi velocity/yaw-rate setpoints |
+| CH6 position | Measured PWM | FLTMODE slot | Mode | Role |
+|---|---|---|---|---|
+| Down | ≈970 µs | FLTMODE1 = 0 | Stabilize | Manual; tracking commands ignored |
+| Middle | ≈1485 µs | FLTMODE3 = 5 (or FLTMODE4 if ≥1491 µs) | Loiter / **RTL** | GPS position hold; manual |
+| Up | ≈1999 µs | FLTMODE6 = 4 | GUIDED | Accepts Pi velocity/yaw-rate setpoints |
 
-A 3-position switch only reaches slots 1, 4, and 6. The parameters were
-verified with `tools/switch_check.py`.
+> **Safety finding (2026-12 audit).** `RC6_MIN=970` / `RC6_MAX=1999` puts the
+> middle position at ≈1485 µs, which is only **6 µs below** the 1491 µs
+> FLTMODE3/FLTMODE4 boundary. The authoritative parameter file sets
+> `FLTMODE4 = 6` (**RTL**), so a slightly high middle endpoint selects RTL
+> instead of Loiter. Mitigation (choose one, then verify with
+> `tools/switch_check.py --scan 30`):
+>
+> - set `FLTMODE4 = 5` as well, so both middle bands mean Loiter; or
+> - narrow `RC6_MIN`/`RC6_MAX` so the middle value is unambiguous.
+>
+> This is a **hardware/configuration decision** and was deliberately *not*
+> changed by the code audit.
+
 
 ---
 
@@ -415,14 +455,22 @@ Paths in this table are relative to `drone/`.
 - FC artifacts are structurally valid (zlib payload sizes, STM32 vector
   tables, restore APJ equals the flash dump).
 - Offline tracker self-test passes (tracker, accuracy, yaw signs, approach).
+- `pytest` suite (13 tests) passes: guidance/proportional output, target-lost
+  zero-velocity failsafe, MAVLink bitmask/gating/heartbeat handling, Kalman and
+  identity-guard edge cases.
+- `ruff check` and `ruff format --check` are clean.
 - All Python files compile.
 - Headless operation requires `--auto-acquire`; without it, browse mode waits
   for a mouse click that can never arrive.
+- End-to-end smoke test against `tools/mavlink_sim.py` over TCP showed
+  10 Hz setpoints, proportional yaw/forward output, and a final zero-velocity
+  command on shutdown.
 
 **Not verifiable without hardware**
 
 - MAVLink round-trip against the real FC; `MAV_FRAME_BODY_NED` acceptance.
 - ArduPilot behaviour after `GUID_TIMEOUT` expires with `FS_GCS_ENABLE=0`.
+- Which FLTMODE slot the CH6 middle position lands in (§6).
 - YOLOv8n accuracy/FPS on the Pi 4 with the actual camera and lighting.
 - Actual camera intrinsics (not used; distance is estimated from bbox height).
 - BEC margin under Pi 4 + camera + Wi-Fi load.
@@ -430,14 +478,15 @@ Paths in this table are relative to `drone/`.
 
 **Known code limitations**
 
-- `vehicle_state()` performs a blocking heartbeat wait in the send path.
-- `MavlinkLink.history` grows without bound.
-- No telemetry/ACK, no link-quality monitoring, no reconnect.
-- `--detect-every` is parsed but not implemented.
+- No telemetry/ACK and no link-quality monitoring: a transmitted setpoint is
+  never confirmed by the FC.
 - Single target only; no depth sensor; altitude not commanded; P controller
   only (no integral term).
-- The MJPEG server is single-threaded and encodes every frame even with no
-  client connected.
+- Distance is inferred from bbox height, so a crouching or partially occluded
+  target changes the commanded forward speed.
+- Video is best-effort UDP: frames are dropped when the encoder falls behind
+  (a two-slot queue keeps latency bounded) and there is no RTP retransmission.
+  A receiver must tolerate loss; keyframes repeat every second.
 
 ---
 
@@ -461,10 +510,13 @@ Paths in this table are relative to `drone/`.
 
 1. Validate the MAVLink interface in SITL, including link-loss and
    `GUID_TIMEOUT` behaviour; decide and document a GCS failsafe policy.
-2. Make the heartbeat read non-blocking and add reconnect/backoff.
-3. Add a small pytest suite around `guidance`, `kalman_tracker`, and the
-   navigation state machine (the existing `selftest.py` is a good start).
-4. Optionally split `run.py` into `app.py` + `ui.py` once tests exist.
+2. Resolve the CH6 middle-position ambiguity described in §6 (FLTMODE3 vs
+   FLTMODE4) and re-run `tools/switch_check.py --scan 30`.
+3. Run `--enable-control` against `tools/mavlink_sim.py` (props off) and then a
+   real FC bench test to confirm `MAV_FRAME_BODY_NED` velocity setpoints and
+   the target-loss hover command.
+4. Optionally split `run.py` into `app.py` + `ui.py`; the pytest suite now
+   guards the state machine.
 5. Export YOLOv8n to NCNN/ONNX for the Pi and measure real FPS.
 6. Pin the deployed Python/OpenCV versions in `requirements.txt` or a
    constraints file.

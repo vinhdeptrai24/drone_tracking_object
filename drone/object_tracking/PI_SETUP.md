@@ -1,7 +1,8 @@
 # Raspberry Pi Setup and Deployment
 
 Target: Raspberry Pi 4 (4 GB), headless, streaming annotated video to a laptop
-browser and sending MAVLink setpoints to the F405 V3 flight controller.
+as H.264 over RTP/UDP (with a small HTTP control UI) and sending MAVLink
+setpoints to the F405 V3 flight controller.
 
 Repository paths in this guide assume the Pi receives the module at
 `~/drone/object_tracking` and that the unit is installed from
@@ -31,9 +32,20 @@ separately only if you need the archive on the Pi.
 sudo apt update
 sudo apt install -y python3-opencv python3-numpy python3-venv
 
+# H.264 RTP/UDP video out (GStreamer + PyGObject)
+sudo apt install -y python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-tools \
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad gstreamer1.0-libav
+
 # Only for a CSI camera module (ribbon cable):
 sudo apt install -y python3-picamera2
 ```
+
+`v4l2h264enc` (hardware H.264) lives in `gstreamer1.0-plugins-good`; `x264enc`
+in `gstreamer1.0-plugins-ugly`; `rtph264pay`/`udpsink` in
+`gstreamer1.0-plugins-good`; `h264parse`/`avdec_h264` come from `-bad`/`-libav`.
+The venv is created with `--system-site-packages`, so the Debian `python3-gi`
+is visible to it.
 
 The Debian `python3-opencv` package includes the CSRT/KCF contrib trackers, so
 you do not need `opencv-contrib-python` inside the venv.
@@ -61,7 +73,16 @@ Verify:
 .venv/bin/python -c "from scipy.optimize import linear_sum_assignment; print('scipy OK')"
 .venv/bin/python -c "import pymavlink; print('pymavlink OK')"
 .venv/bin/python -c "from ultralytics import YOLO; print('ultralytics OK')"
+
+# GStreamer video path
+.venv/bin/python -c "import gi; gi.require_version('Gst','1.0'); from gi.repository import Gst; Gst.init(None); print('GStreamer OK')"
+for e in v4l2h264enc x264enc rtph264pay udpsink h264parse; do
+    gst-inspect-1.0 "$e" >/dev/null 2>&1 && echo "$e OK" || echo "$e MISSING"
+done
 ```
+
+At least one of `v4l2h264enc` / `x264enc` must be present. The app probes
+hardware first and falls back to software automatically.
 
 `TrackerCSRT_create` must print `True`. If it prints `False`, a non-contrib
 OpenCV package is still winning; run:
@@ -111,6 +132,8 @@ ls /dev/serial/by-id/
 ## 5. Verify before enabling the service
 
 ```bash
+.venv/bin/python -m pytest -q            # 13 unit tests, no hardware needed
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/python tools/selftest.py
 ```
 
@@ -124,19 +147,25 @@ approach     : small target -> forward=+0.17 m/s (PASS)
 RESULT: PASS
 ```
 
-Short headless smoke test with recording:
+Short headless smoke test with recording and video:
 
 ```bash
 .venv/bin/python run.py --source /dev/video0 --headless \
-    --max-seconds 20 --record runs/
+    --max-seconds 20 --record runs/ \
+    --stream-port 8080 --udp-host <LAPTOP_IP> --udp-port 5600
 ```
 
 With the FC connected (dry-run by default):
 
 ```bash
 .venv/bin/python run.py --source /dev/video0 --headless \
-    --max-seconds 20 --mavlink /dev/ttyACM0
+    --max-seconds 20 --mavlink /dev/ttyACM0 \
+    --stream-port 8080 --udp-host <LAPTOP_IP> --udp-port 5600
 ```
+
+Startup should print the chosen encoder and destination, e.g.
+`video: encoder=v4l2h264enc  640x480@30 -> udp://192.168.1.50:5600`. If it
+prints `no working H.264 encoder`, install the GStreamer packages from §2.
 
 ---
 
@@ -166,8 +195,12 @@ The unit runs:
 ```bash
 run.py --source /dev/video0 --detector yolo --identity-guard --tracker kcf \
     --headless --auto-acquire --stream-port 8080 \
+    --udp-host 192.168.1.50 --udp-port 5600 \
     --mavlink /dev/ttyACM0 --enable-control --record runs/
 ```
+
+Set `--udp-host` to the operator laptop's LAN address (edit the unit, or pass
+it via the environment if you adapt `ExecStart`).
 
 `--auto-acquire` is mandatory in headless mode. Without it, browse mode waits
 for a mouse click that can never arrive.
@@ -175,18 +208,54 @@ for a mouse click that can never arrive.
 `--enable-control` only allows transmission; the FC still drops every command
 unless it is armed and in GUIDED.
 
+The unit runs with `Type=simple` and no `KillSignal` override, so
+`systemctl stop` / `restart` delivers `SIGTERM`. The application catches it,
+sends a final zero-velocity setpoint, closes the MAVLink port, releases the
+camera and stops the GStreamer pipeline. If the process is killed with
+`SIGKILL` (or the Pi loses power) that final command is not sent and the FC's
+`GUID_TIMEOUT` policy applies instead.
+
 ---
 
 ## 7. Watch the stream
 
-On the laptop, open:
+Video and control are now separate paths:
 
-```
-http://<PI_IP>:8080
+- **Video** — H.264 over RTP/UDP from the Pi to `<LAPTOP_IP>:5600`.
+- **Control UI** — HTTP on `http://<PI_IP>:8080` for click-to-track, Reset and
+  status. It no longer carries video.
+
+On the laptop, receive the stream with GStreamer:
+
+```bash
+gst-launch-1.0 udpsrc port=5600 \
+  caps="application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96" \
+  ! rtpjitterbuffer latency=100 drop-on-latency=true \
+  ! rtph264depay ! h264parse ! avdec_h264 \
+  ! videoconvert ! autovideosink sync=false
 ```
 
-The HUD shows tracking state, FPS, pixel error, yaw/forward commands, identity
-guard status, and Kalman velocity.
+`avdec_h264` comes from `gstreamer1.0-libav`; replace it with `decodebin` if
+your laptop lacks that plugin.
+
+Or with ffplay and the included `tools/stream.sdp`:
+
+```bash
+ffplay -fflags nobuffer -flags low_delay -framedrop \
+  -protocol_whitelist file,udp,rtp tools/stream.sdp
+```
+
+Then open `http://<PI_IP>:8080`. The targeting pad matches the camera aspect
+ratio, so clicking where the person is sends the correct normalised
+coordinates; the page also shows encoder, resolution and FPS from `/status`.
+
+Tuning:
+
+- `--stream-encoder auto` (default) tries `v4l2h264enc`, then `x264enc`.
+- `--stream-encoder x264` forces software encoding; `v4l2` prefers hardware.
+- `--stream-bitrate 1500` is a good LAN default; drop to `800` on a weak link.
+- `--udp-port 0` disables video but keeps the HTTP control UI.
+- UDP 5600 must be allowed through the laptop firewall.
 
 ---
 
@@ -195,7 +264,7 @@ guard status, and Kalman velocity.
 ```
 Pi powers on
     -> drone-tracker starts (~10 s)
-    -> open the browser stream
+    -> start the RTP receiver and open the HTTP control UI
     -> power the RC transmitter, arm, take off manually in Stabilize
     -> flip CH6 to GUIDED
     -> the tracker acquires the target and follows it
@@ -238,6 +307,11 @@ Use `--tracker kcf` on the Pi 4.
 | `Unable to configure stream` | Camera busy | `pgrep -af python`, stop the other process |
 | Service restarts in a loop | Missing venv or wrong `WorkingDirectory` | `journalctl -u drone-tracker -n 50` |
 | No commands sent | Dry-run, disarmed, or not GUIDED | Check `--enable-control`, arm state, CH6 |
+| `GStreamer/PyGObject unavailable` | `gi` not visible in the venv | Recreate venv with `--system-site-packages`; `sudo apt install python3-gi gir1.2-gstreamer-1.0` |
+| `video: ... is not installed` | Missing GStreamer plugin | Install `gstreamer1.0-plugins-good` / `-ugly` / `-bad` (§2) |
+| `video: no working H.264 encoder` | No hardware encoder and no `x264enc` | Install `gstreamer1.0-plugins-ugly`; check `gst-inspect-1.0 x264enc` |
+| Receiver shows nothing | Wrong `--udp-host`, firewall, or port mismatch | Use laptop LAN IP, open UDP 5600, match `--udp-port` |
+| Video very laggy | CPU encoding at high resolution/bitrate | Lower `--stream-bitrate`, use `--tracker kcf`, 640×480 |
 
 ---
 

@@ -194,16 +194,31 @@ M4 = rear-right (CW)** — verified with a props-off motor test.
 
 ## 6. Flight modes
 
-CH6 is the mode switch (`FLTMODE_CH=6`):
+CH6 is the mode switch (`FLTMODE_CH=6`). Measured endpoints from the
+authoritative parameter file are `RC6_MIN=970`, `RC6_MAX=1999`, so a
+three-position switch produces roughly 970 / 1485 / 1999 µs:
 
-| CH6 | `FLTMODE` | Mode | Behaviour |
-|---|---|---|---|
-| Down (1000 µs) | FLTMODE1 = 0 | **Stabilize** | Fully manual; tracking commands ignored |
-| Middle (1500 µs) | FLTMODE3 = 5 | **Loiter** | GPS position hold; manual |
-| Up (2000 µs) | FLTMODE6 = 4 | **GUIDED** | Accepts yaw-rate / forward commands from the Pi |
+| CH6 | Measured PWM | `FLTMODE` slot | Mode | Behaviour |
+|---|---|---|---|---|
+| Down | ≈970 µs | FLTMODE1 = 0 | **Stabilize** | Fully manual; tracking commands ignored |
+| Middle | ≈1485 µs | FLTMODE3 = 5 (FLTMODE4 if ≥1491 µs) | **Loiter** (or **RTL**) | GPS position hold; manual |
+| Up | ≈1999 µs | FLTMODE6 = 4 | **GUIDED** | Accepts yaw-rate / forward commands from the Pi |
 
-A 3-position switch only reaches slots 1, 4, and 6; settings in FLTMODE2/3/5
-would never apply. Verify with:
+> **Safety finding (2026-12 audit).** ArduPilot's slot boundaries are 1231 /
+> 1361 / 1491 / 1621 / 1750 µs. The middle position lands at ≈1485 µs, only
+> **6 µs below the 1491 µs FLTMODE3/FLTMODE4 boundary**, and this parameter
+> file sets `FLTMODE4 = 6` (**RTL**). A switch that trims slightly high — or
+> any endpoint recalibration — silently turns the "Loiter" position into RTL.
+> Mitigation: set `FLTMODE4 = 5` as well (both middle bands then mean Loiter),
+> or narrow `RC6_MIN`/`RC6_MAX` so the middle value is unambiguous. Verify with
+> `switch_check.py --scan 30` before every flight after touching RC6_* or
+> FLTMODE*.
+>
+> This is a hardware/configuration change and was **not** applied by the code
+> audit; it needs a bench test and a logged decision.
+
+A 3-position switch only reaches slots 1, 4 and 6; settings in FLTMODE2/3/5
+only apply if the middle band happens to fall inside them. Verify with:
 
 ```bash
 # from drone/fc-backup
@@ -243,9 +258,26 @@ Failsafe-related parameters currently in the authoritative file:
 | `FS_GCS_ENABLE` | 0 | **GCS failsafe disabled** |
 | `GUID_TIMEOUT` | 3 | GUIDED velocity setpoint timeout (s) |
 | `FS_THR_ENABLE` | 3 | RC throttle failsafe enabled |
-| `FS_THR_VALUE` | 975 | Throttle PWM threshold |
+| `FS_THR_VALUE` | 975 | Throttle PWM threshold (`RC3_MIN=995`, so valid low throttle does not trip it) |
+| `RC_FS_TIMEOUT` | 1 | RC failsafe timeout (s) after signal loss |
 | `FS_EKF_ACTION` | 1 | EKF failsafe action |
 | `FS_CRASH_CHECK` | 1 | Crash check enabled |
+
+### Cross-check with the companion computer
+
+| Situation | FC setting | Companion behaviour |
+|---|---|---|
+| Target lost / reset / pause / shutdown | `GUID_TIMEOUT=3` would eventually stop motion | Pi sends `vx=vy=vz=0, yaw_rate=0` immediately, bypassing the 10 Hz rate limit |
+| USB link lost while GUIDED | `FS_GCS_ENABLE=0` → no GCS failsafe | Pi cannot act; **only** `GUID_TIMEOUT` (TBD behaviour) and the pilot remain |
+| FC heartbeat lost (FC→Pi) | — | Pi drops all setpoints after a 3 s cache expiry and retries the port every 2 s |
+| RC link lost | `FS_THR_ENABLE=3`, threshold 975 µs | none — FC/pilot responsibility |
+| Battery low / critical | 10.5 V / 10.0 V → RTL | none — FC responsibility |
+
+> Because `FS_GCS_ENABLE=0`, losing the *companion* link is not handled by a
+> dedicated failsafe. Either keep it disabled deliberately (pilot recovers) or
+> enable a GCS failsafe with a documented flight-test plan. The RC receiver's
+> own failsafe mode (hold vs. no-pulses) must also be verified on the bench:
+> `FS_THR_ENABLE` only triggers if the receiver stops sending pulses.
 
 The exact aircraft behaviour when the Pi stops sending in GUIDED is **TBD** and
 must be verified in SITL or a controlled test. Do not assume that disabling the
