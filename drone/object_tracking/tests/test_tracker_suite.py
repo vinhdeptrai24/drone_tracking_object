@@ -1,0 +1,339 @@
+"""Unit tests for the drone object-tracking companion application.
+
+Covers:
+1. Guidance / proportional controller output for centered, off-center,
+   out-of-range, and degenerate bounding boxes.
+2. Target-lost failsafe behavior (immediate zero-velocity hover commands,
+   rate-limit bypass on stop, and shutdown stop transmission).
+3. Mocked MAVLink heartbeat caching, timeout expiration, GCS/self filtering,
+   type_mask accuracy, and SET_POSITION_TARGET_LOCAL_NED transmission.
+4. KalmanBoxTracker velocity estimation and occlusion prediction, plus
+   IdentityGuard Hungarian matching and division-by-zero safety.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+import time
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tracker_app.guidance import ControlCommand, Guidance, GuidanceConfig
+from tracker_app.identity_guard import GuardStatus, IdentityGuard, _proximity_score
+from tracker_app.kalman_tracker import KalmanBoxTracker
+from tracker_app.mavlink_out import (
+    GUIDED_MODE,
+    VELOCITY_YAW_RATE_MASK,
+    MavlinkLink,
+)
+
+FRAME_W, FRAME_H = 640, 480
+
+
+@pytest.fixture
+def dummy_frame() -> np.ndarray:
+    """Return a standard 640x480 BGR test frame."""
+    return np.zeros((FRAME_H, FRAME_W, 3), dtype=np.uint8)
+
+
+# ─────────────────────────────────────────────────────────── 1. Guidance ────
+class TestGuidanceController:
+    """Test suite for image-space error calculation and P-controller output."""
+
+    def test_centered_target_at_desired_distance_commands_zero(
+        self, dummy_frame: np.ndarray
+    ) -> None:
+        """A centered bbox at the desired height fraction must command 0 yaw and 0 forward."""
+        guidance = Guidance(GuidanceConfig(desired_height_frac=0.30))
+        bh = int(FRAME_H * 0.30)  # 144 px
+        bw = 60
+        bx = FRAME_W // 2 - bw // 2
+        by = FRAME_H // 2 - bh // 2
+
+        err = guidance.error((bx, by, bw, bh), dummy_frame)
+        cmd = guidance.command(err, tracking=True)
+
+        assert abs(err.err_x) < 1e-6
+        assert abs(err.err_y) < 1e-6
+        assert err.active is False
+        assert cmd.yaw_rate == pytest.approx(0.0)
+        assert cmd.forward == pytest.approx(0.0)
+        assert cmd.vertical == pytest.approx(0.0)
+        assert cmd.active is False
+
+    def test_off_center_left_and_right_yaw_signs_and_clamping(
+        self, dummy_frame: np.ndarray
+    ) -> None:
+        """Target to the right commands +yaw (CW); target to the left commands -yaw (CCW)."""
+        cfg = GuidanceConfig(yaw_gain=45.0, max_yaw_rate=30.0, deadband=0.06)
+        guidance = Guidance(cfg)
+        bh = int(FRAME_H * 0.30)
+
+        # Far right: should saturate at +max_yaw_rate (+30 deg/s)
+        right_box = (FRAME_W - 80, FRAME_H // 2 - bh // 2, 60, bh)
+        cmd_right = guidance.command(guidance.error(right_box, dummy_frame), tracking=True)
+        assert cmd_right.yaw_rate == pytest.approx(30.0)
+        assert cmd_right.active is True
+
+        # Far left: should saturate at -max_yaw_rate (-30 deg/s)
+        left_box = (20, FRAME_H // 2 - bh // 2, 60, bh)
+        cmd_left = guidance.command(guidance.error(left_box, dummy_frame), tracking=True)
+        assert cmd_left.yaw_rate == pytest.approx(-30.0)
+        assert cmd_left.active is True
+
+        # Moderate right offset (err_x = +0.25 -> yaw = 45 * 0.25 = +11.25 deg/s)
+        mid_right_cx = int(FRAME_W * 0.625)
+        mid_right_box = (mid_right_cx - 30, FRAME_H // 2 - bh // 2, 60, bh)
+        cmd_mid = guidance.command(guidance.error(mid_right_box, dummy_frame), tracking=True)
+        assert cmd_mid.yaw_rate == pytest.approx(11.25, rel=1e-2)
+
+    def test_invert_yaw_flips_direction(self, dummy_frame: np.ndarray) -> None:
+        """Enabling invert_yaw must negate the commanded yaw rate."""
+        guidance = Guidance(GuidanceConfig(invert_yaw=True))
+        bh = int(FRAME_H * 0.30)
+        right_box = (FRAME_W - 80, FRAME_H // 2 - bh // 2, 60, bh)
+        cmd = guidance.command(guidance.error(right_box, dummy_frame), tracking=True)
+        assert cmd.yaw_rate < 0.0
+
+    def test_distance_proxy_forward_and_reverse(self, dummy_frame: np.ndarray) -> None:
+        """Small bbox -> approach (+forward); oversized bbox -> back off (-forward)."""
+        g_far = Guidance(GuidanceConfig(desired_height_frac=0.30, max_forward=0.6))
+        small_box = (FRAME_W // 2 - 20, FRAME_H // 2 - 24, 40, 48)  # 10% height
+        cmd_far = g_far.command(g_far.error(small_box, dummy_frame), tracking=True)
+        assert cmd_far.forward > 0.0
+        assert cmd_far.forward <= 0.6
+
+        g_near = Guidance(GuidanceConfig(desired_height_frac=0.30, max_forward=0.6))
+        large_box = (FRAME_W // 2 - 60, FRAME_H // 2 - 144, 120, 288)  # 60% height
+        cmd_near = g_near.command(g_near.error(large_box, dummy_frame), tracking=True)
+        assert cmd_near.forward < 0.0
+        assert cmd_near.forward >= -0.6
+
+    def test_out_of_range_and_degenerate_bboxes_are_safe(self, dummy_frame: np.ndarray) -> None:
+        """Out-of-frame and zero-dimension bboxes must not raise or command runaway motion."""
+        guidance = Guidance()
+
+        # Out-of-range coordinates (e.g. predicted outside image bounds)
+        oob_box = (-500, -300, 100, 144)
+        err_oob = guidance.error(oob_box, dummy_frame)
+        cmd_oob = guidance.command(err_oob, tracking=True)
+        assert -1.0 <= err_oob.err_x <= 1.0
+        assert -1.0 <= err_oob.err_y <= 1.0
+        assert abs(cmd_oob.yaw_rate) <= guidance.cfg.max_yaw_rate
+        assert abs(cmd_oob.forward) <= guidance.cfg.max_forward
+
+        # Degenerate zero-size bbox must be treated as invalid (zero command)
+        zero_box = (300, 200, 0, 0)
+        err_zero = guidance.error(zero_box, dummy_frame)
+        assert err_zero.active is False
+        assert err_zero.size_frac == 0.0
+
+        # Empty/zero-dimension frame must not raise ZeroDivisionError
+        empty_frame = np.zeros((0, 0, 3), dtype=np.uint8)
+        err_empty = guidance.error((10, 10, 50, 50), empty_frame)
+        assert err_empty.active is False
+
+
+# ─────────────────────────────────────────── 2. Target-Lost Failsafe ────────
+class TestTargetLostFailsafe:
+    """Verify that target loss immediately commands zero velocity (hover)."""
+
+    def test_guidance_commands_zero_when_not_tracking(self, dummy_frame: np.ndarray) -> None:
+        """When tracking=False, guidance must always output zero yaw_rate and forward."""
+        guidance = Guidance()
+        off_center = (FRAME_W - 60, 40, 40, 40)
+        err = guidance.error(off_center, dummy_frame)
+        cmd = guidance.command(err, tracking=False)
+        assert cmd == ControlCommand(yaw_rate=0.0, forward=0.0, vertical=0.0, active=False)
+
+    def test_mavlink_stop_bypasses_rate_limit_after_nonzero_command(self) -> None:
+        """Transitioning from non-zero velocity to (0, 0) must bypass the 10 Hz rate limit."""
+        link = MavlinkLink("udp:127.0.0.1:14550", dry_run=False, send_hz=10.0)
+        link._mavutil = MagicMock()
+        link._conn = MagicMock()
+        link._conn.target_system = 1
+        link._conn.target_component = 1
+        link._cached_mode = GUIDED_MODE
+        link._cached_armed = True
+        link._last_rx_hb = time.time()
+        link._last_hb = time.time()
+
+        # Frame N: send active tracking command
+        c1 = link.send(yaw_rate=20.0, forward=0.5)
+        assert c1.sent is True
+
+        # Frame N+1 (10 ms later, inside the 100 ms rate-limit window):
+        # A non-zero update is rate-limited...
+        c2 = link.send(yaw_rate=18.0, forward=0.4)
+        assert c2.sent is False
+        assert c2.reason == "rate-limited"
+
+        # ...but a target-lost zero-velocity command MUST bypass the rate limit immediately!
+        c_stop = link.send(yaw_rate=0.0, forward=0.0)
+        assert c_stop.sent is True
+        assert c_stop.reason == "sent"
+
+        # Verify the last MAVLink call commanded vx=0, vy=0, vz=0, yaw_rate=0
+        args, _ = link._conn.mav.set_position_target_local_ned_send.call_args
+        assert args[8] == pytest.approx(0.0)  # vx (forward)
+        assert args[9] == pytest.approx(0.0)  # vy
+        assert args[10] == pytest.approx(0.0)  # vz
+        assert args[15] == pytest.approx(0.0)  # yaw_rate
+
+    def test_close_sends_final_zero_velocity_command(self) -> None:
+        """Closing an active MavlinkLink must transmit a final zero-velocity stop setpoint."""
+        link = MavlinkLink("udp:127.0.0.1:14550", dry_run=False, bypass_checks=True)
+        link._mavutil = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.target_system = 1
+        mock_conn.target_component = 1
+        link._conn = mock_conn
+        link._last_hb = time.time()
+
+        link.close()
+
+        mock_conn.mav.set_position_target_local_ned_send.assert_called_once()
+        args, _ = mock_conn.mav.set_position_target_local_ned_send.call_args
+        assert args[8] == pytest.approx(0.0)  # vx
+        assert args[15] == pytest.approx(0.0)  # yaw_rate
+        mock_conn.close.assert_called_once()
+
+
+# ─────────────────────────────────────────── 3. Mocked MAVLink Transport ────
+class TestMavlinkTransport:
+    """Test MAVLink bitmask encoding, safety gating, and heartbeat handling."""
+
+    def test_velocity_yaw_rate_bitmask_is_valid_for_arducopter(self) -> None:
+        """Verify type_mask enables VX, VY, VZ and YAW_RATE while leaving FORCE_SET=0."""
+        # Bits 0..2 (Pos X,Y,Z) = 7 (ignored)
+        assert (VELOCITY_YAW_RATE_MASK & 0b111) == 0b111
+        # Bits 3..5 (Vel VX,VY,VZ) = 0 (USED — must NOT be ignored!)
+        assert (VELOCITY_YAW_RATE_MASK & 0b111000) == 0
+        # Bits 6..8 (Acc AX,AY,AZ) = 0b111000000 (ignored)
+        assert (VELOCITY_YAW_RATE_MASK & 0b111000000) == 0b111000000
+        # Bit 9 (FORCE_SET = 512) MUST be 0 or ArduCopter rejects the message
+        assert (VELOCITY_YAW_RATE_MASK & 512) == 0
+        # Bit 10 (YAW = 1024) = 1024 (ignored)
+        assert (VELOCITY_YAW_RATE_MASK & 1024) == 1024
+        # Bit 11 (YAW_RATE = 2048) = 0 (USED)
+        assert (VELOCITY_YAW_RATE_MASK & 2048) == 0
+        assert VELOCITY_YAW_RATE_MASK == 1479
+
+    def test_safety_gates_block_when_dry_run_disarmed_wrong_mode_or_stale_hb(self) -> None:
+        """Commands must only transmit when dry_run=False, armed=True, mode=GUIDED, and HB fresh."""
+        # 1. Dry-run gate
+        dry_link = MavlinkLink("/dev/ttyACM0", dry_run=True)
+        dry_link._last_hb = time.time()
+        res = dry_link.send(15.0, 0.3)
+        assert res.sent is False
+        assert res.reason == "dry-run"
+
+        # 2. Disarmed gate
+        link = MavlinkLink("/dev/ttyACM0", dry_run=False)
+        link._mavutil = MagicMock()
+        link._conn = MagicMock()
+        link._last_hb = time.time()
+        link._cached_mode = GUIDED_MODE
+        link._cached_armed = False
+        link._last_rx_hb = time.time()
+        res_disarmed = link.send(15.0, 0.3)
+        assert res_disarmed.sent is False
+        assert res_disarmed.reason == "not armed"
+
+        # 3. Wrong flight mode gate (e.g. LOITER = 5)
+        link._cached_armed = True
+        link._cached_mode = 5
+        res_mode = link.send(15.0, 0.3)
+        assert res_mode.sent is False
+        assert "!= GUIDED" in res_mode.reason
+
+        # 4. Heartbeat timeout gate
+        link._cached_mode = GUIDED_MODE
+        link._cached_armed = True
+        link._last_rx_hb = time.time() - (link.hb_timeout + 1.0)
+        res_timeout = link.send(15.0, 0.3)
+        assert res_timeout.sent is False
+        assert res_timeout.reason == "heartbeat timeout"
+
+        # 5. Armed + GUIDED + fresh heartbeat -> TRANSMITS
+        link._last_rx_hb = time.time()
+        res_ok = link.send(30.0, 0.4)
+        assert res_ok.sent is True
+        assert res_ok.reason == "sent"
+        args, _ = link._conn.mav.set_position_target_local_ned_send.call_args
+        assert args[4] == VELOCITY_YAW_RATE_MASK
+        assert args[8] == pytest.approx(0.4)
+        assert args[15] == pytest.approx(math.radians(30.0))
+
+    def test_connect_and_heartbeat_worker_with_mock_connection(self) -> None:
+        """The heartbeat worker caches FC state and ignores GCS heartbeats."""
+        hb_gcs = MagicMock()
+        hb_gcs.type = 6  # MAV_TYPE_GCS
+        hb_gcs.custom_mode = 0
+        hb_gcs.base_mode = 0
+        hb_gcs.get_srcSystem.return_value = 255
+
+        hb_fc = MagicMock()
+        hb_fc.type = 2  # MAV_TYPE_QUADROTOR
+        hb_fc.custom_mode = GUIDED_MODE
+        hb_fc.base_mode = 0x80  # MAV_MODE_FLAG_SAFETY_ARMED
+        hb_fc.get_srcSystem.return_value = 1
+
+        scripted = [hb_gcs, hb_fc]
+        mock_conn = MagicMock()
+
+        def _recv(*_args, **_kwargs):
+            if scripted:
+                return scripted.pop(0)
+            time.sleep(0.01)
+            return None
+
+        mock_conn.recv_match.side_effect = _recv
+
+        with patch("pymavlink.mavutil.mavlink_connection", return_value=mock_conn):
+            link = MavlinkLink("udp:127.0.0.1:14550", dry_run=True).connect()
+            try:
+                deadline = time.time() + 2.0
+                mode, armed = link.vehicle_state()
+                while time.time() < deadline and mode != GUIDED_MODE:
+                    time.sleep(0.02)
+                    mode, armed = link.vehicle_state()
+                assert mode == GUIDED_MODE
+                assert armed is True
+            finally:
+                link.close()
+
+
+# ──────────────────────────────────────── 4. Kalman & Identity Guard ────────
+class TestKalmanAndIdentityGuard:
+    """Verify Kalman velocity estimation/prediction and IdentityGuard edge cases."""
+
+    def test_kalman_estimates_velocity_and_predicts_occlusion(self) -> None:
+        """KalmanBoxTracker must learn non-zero velocity from position updates."""
+        kf = KalmanBoxTracker((100, 200, 50, 100), dt=1.0 / 30.0)
+        for step in range(1, 10):
+            kf.update((100 + step * 6, 200, 50, 100))
+
+        vx, vy = kf.velocity
+        assert vx > 50.0  # moving right at ~180 px/s
+        assert abs(vy) < 1e-3
+
+        # Simulate 2 frames of occlusion
+        cx1, _ = kf.predict()
+        pred_box = kf.predict_bbox((50, 100))
+        assert pred_box[0] + pred_box[2] / 2.0 == pytest.approx(cx1, abs=1.0)
+
+    def test_identity_guard_zero_dimension_safety(self, dummy_frame: np.ndarray) -> None:
+        """IdentityGuard and _proximity_score must not divide by zero on degenerate inputs."""
+        assert _proximity_score((0, 0, 10, 10), (0, 0, 10, 10), 0, 0) == 0.0
+
+        guard = IdentityGuard(check_every=1)
+        guard.register(dummy_frame, (100, 100, 60, 120))
+        res = guard.verify(dummy_frame, (100, 100, 60, 120), [(200, 200, 0, 0)])
+        assert res.status in (GuardStatus.UNCERTAIN, GuardStatus.CONFIRMED)
