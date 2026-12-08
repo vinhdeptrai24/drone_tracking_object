@@ -136,7 +136,7 @@ The maintained FC artifacts are the flashed image and the parameter set. See
 | Identity guard | `tracker_app/identity_guard.py` | Hungarian assignment + HSV histogram re-identification |
 | Guidance | `tracker_app/guidance.py` | Pixel error → yaw-rate / forward velocity (P controller) |
 | FC link | `tracker_app/mavlink_out.py` | MAVLink 2 output, dry-run default, GUIDED/armed gate, heartbeat monitor + reconnect |
-| Streaming | `tracker_app/streamer.py` | H.264 RTP/UDP sender + HTTP click/reset/status server |
+| Streaming | `tracker_app/streamer.py` | H.264 RTP/UDP sender + HTTP click/reset/status server; MJPEG-over-HTTP fallback when GStreamer is unavailable |
 | Recording | `tracker_app/recorder.py` | Per-frame CSV + annotated MP4 |
 | Operator tools | `tools/*.py` | Self-test, preflight, mode-switch check, dataflash diagnostics |
 

@@ -108,7 +108,7 @@ def handle_client(conn: socket.socket, addr, armed: bool, mode: int) -> None:
                         or msg.coordinate_frame != MAV_FRAME_BODY_NED
                     ):
                         print(
-                            f"WARNING: contract violation (SYSTEM_OVERVIEW §4.3): "
+                            f"WARNING: contract violation (SYSTEM_OVERVIEW 4.3): "
                             f"type_mask={msg.type_mask} (expected {EXPECTED_TYPE_MASK}), "
                             f"frame={msg.coordinate_frame} (expected {MAV_FRAME_BODY_NED})",
                             flush=True,
@@ -118,9 +118,9 @@ def handle_client(conn: socket.socket, addr, armed: bool, mode: int) -> None:
                     elapsed = time.time() - t0
                     note = ""
                     if abs(yaw_deg) < 1.0 and abs(fwd) < 0.01:
-                        note = "← hover"
+                        note = "* hover"
                     elif abs(yaw_deg) > 25:
-                        note = "← hard yaw"
+                        note = "* hard yaw"
                     print(
                         f"{elapsed:6.1f}s  {yaw_deg:>+8.1f} °/s  {fwd:>+7.2f} m/s  {note}",
                         flush=True,

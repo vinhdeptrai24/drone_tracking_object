@@ -6,7 +6,10 @@
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+# Python 3.8 syntax floor: the Windows/3.8 compatibility work removed
+# zip(strict=...) and builtin-generic annotations, so the upgrade-suggestion
+# rules (UP006/UP035/B905) must target the oldest supported interpreter.
+target-version = "py38"
 extend-exclude = [".venv", "runs", "__pycache__"]
 
 [tool.ruff.lint]

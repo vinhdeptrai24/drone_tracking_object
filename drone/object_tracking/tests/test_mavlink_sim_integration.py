@@ -62,7 +62,7 @@ SIM_PATH = OBJECT_TRACKING_DIR / "tools" / "mavlink_sim.py"
 FRAME_W, FRAME_H = 640, 480
 
 # One line printed by tools/mavlink_sim.py per received setpoint, e.g.:
-#   "   3.2s     +11.2 °/s   +0.16 m/s  ← hover"
+#   "   3.2s     +11.2 °/s   +0.16 m/s  * hover"
 SETPOINT_RE = re.compile(
     r"^\s*(?P<t>\d+\.\d+)s\s+(?P<yaw>[+-]\d+\.\d+) °/s\s+"
     r"(?P<fwd>[+-]\d+\.\d+) m/s\s*(?P<note>.*)$"
@@ -518,7 +518,7 @@ class TestImmediateStop:
             assert stop.reason == "sent"
             hover = sim.next_setpoint(1, timeout=5.0)
             assert hover.is_hover
-            assert "← hover" in hover.note
+            assert "* hover" in hover.note
             # without the bypass this stop would be rate-limited away:
             # it must arrive within one rate-limit period (0.1 s)
             assert hover.arrival - first.arrival < 0.1, "stop command was delayed:\n" + sim.dump()
@@ -666,7 +666,7 @@ class TestRunpyShutdownFailsafe:
         sps = sim.setpoints()
         final = sps[-1]
         assert final.is_hover, f"last wire command must be a hover:\n{sim.dump()}"
-        assert "← hover" in final.note
+        assert "* hover" in final.note
         assert final.arrival >= t_sig, "the final hover must arrive after the signal"
         # the test is only meaningful if tracking was actually commanding
         assert any(sp.arrival < t_sig and not sp.is_hover for sp in sps), sim.dump()

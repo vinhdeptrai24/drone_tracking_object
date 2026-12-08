@@ -203,6 +203,84 @@ pollStatus();
 """
 
 
+_HTML_MJPEG = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drone Tracker</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0d0f12; color: #e6e6e6; font-family: system-ui, sans-serif;
+         display: flex; flex-direction: column; align-items: center;
+         min-height: 100vh; padding: 12px; gap: 10px; }
+  h1 { font-size: .9rem; font-weight: 600; letter-spacing: .05em; }
+  #stream-wrap { position: relative; width: 100%; max-width: 960px; cursor: crosshair; }
+  #stream { width: 100%; display: block; border: 2px solid #2b3138; border-radius: 6px; }
+  #ripple { position: absolute; border: 3px solid #22ff66; border-radius: 50%;
+            width: 30px; height: 30px; transform: translate(-50%,-50%);
+            animation: ripple .5s ease-out forwards; display: none; }
+  @keyframes ripple {
+    from { opacity:1; transform:translate(-50%,-50%) scale(.3); }
+    to   { opacity:0; transform:translate(-50%,-50%) scale(1.6); }
+  }
+  #bar { width:100%; max-width:960px; display:flex; align-items:center; gap:10px; }
+  #status { flex:1; padding:7px 12px; border-radius:6px; font-size:.9rem;
+            background:#161a1f; border:1px solid #2b3138; }
+  #status.TRACKING  { border-color:#0a0; color:#5f5; }
+  #status.BROWSE    { border-color:#07a; color:#5cf; }
+  #status.LOST      { border-color:#a30; color:#f85; }
+  #status.UNCERTAIN { border-color:#a60; color:#fb5; }
+  button { padding:8px 16px; border-radius:6px; border:1px solid #3a424c;
+           background:#1c2127; color:#e6e6e6; cursor:pointer; font-size:.9rem; }
+  button:hover { background:#252c34; }
+  #hint { font-size:.75rem; color:#8b96a3; }
+</style>
+</head>
+<body>
+<h1>DRONE TRACKER</h1>
+<div id="stream-wrap">
+  <img id="stream" src="/stream" alt="live feed">
+  <div id="ripple"></div>
+</div>
+<div id="bar">
+  <div id="status" class="BROWSE">BROWSE — 0.0 fps</div>
+  <button onclick="doReset()">Reset</button>
+</div>
+<div id="hint">Click on a person to track &nbsp;|&nbsp; Reset to go back to browse</div>
+<script>
+const img = document.getElementById('stream');
+const ripple = document.getElementById('ripple');
+const statusEl = document.getElementById('status');
+
+img.addEventListener('click', function(e) {
+  const rect = img.getBoundingClientRect();
+  const xn = (e.clientX - rect.left) / rect.width;
+  const yn = (e.clientY - rect.top)  / rect.height;
+  ripple.style.left = (xn*100)+'%'; ripple.style.top = (yn*100)+'%';
+  ripple.style.display = 'block';
+  ripple.style.animation = 'none'; void ripple.offsetWidth; ripple.style.animation = '';
+  setTimeout(()=>{ ripple.style.display='none'; }, 600);
+  fetch('/click', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({x:xn, y:yn})});
+});
+
+function doReset() { fetch('/reset', {method:'POST'}); }
+
+function pollStatus() {
+  fetch('/status').then(r=>r.json()).then(d=>{
+    const s = d.state||'BROWSE';
+    statusEl.textContent = s+' — '+(d.fps||0).toFixed(1)+' fps';
+    statusEl.className = s;
+  }).catch(()=>{});
+}
+setInterval(pollStatus, 500);
+</script>
+</body>
+</html>
+"""
+
+
 class VideoStreamer:
     """H.264 RTP/UDP video sender plus lightweight HTTP control server.
 
@@ -272,6 +350,11 @@ class VideoStreamer:
         self._video_running = threading.Event()
         self._sender_thread: threading.Thread | None = None
 
+        # MJPEG fallback: used when GStreamer is unavailable
+        self._mjpeg_bytes: bytes = b""
+        self._mjpeg_lock = threading.Lock()
+        self._mjpeg_active = False
+
     # ---------------------------------------------------------------- public
     def start(self) -> None:
         if self.http_port:
@@ -286,7 +369,21 @@ class VideoStreamer:
         after this call.  When the encoder cannot keep up, the oldest queued
         frame is discarded.
         """
-        if frame is None or self._video_failed or not self._video_running.is_set():
+        if frame is None:
+            return
+        # MJPEG fallback path (no GStreamer)
+        if self._mjpeg_active:
+            try:
+                import cv2
+
+                ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if ok:
+                    with self._mjpeg_lock:
+                        self._mjpeg_bytes = buf.tobytes()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if self._video_failed or not self._video_running.is_set():
             return
         h, w = frame.shape[:2]
         with self._status_lock:
@@ -354,7 +451,9 @@ class VideoStreamer:
         Gst = _import_gst()
         if Gst is None:
             self._video_failed = True
-            self._set_video_status("unavailable")
+            self._mjpeg_active = True
+            self._set_video_status("mjpeg-fallback")
+            logger.info("video: GStreamer unavailable — falling back to MJPEG over HTTP")
             return
         self._Gst = Gst
         self._video_running.set()
@@ -565,13 +664,15 @@ class VideoStreamer:
                 elif self.path == "/status":
                     self._status_json()
                 elif self.path == "/stream":
-                    # MJPEG was removed; keep the URL explicit instead of 404.
-                    body = b"MJPEG removed. Video is H.264 over RTP/UDP; use the receiver."
-                    self.send_response(410)
-                    self.send_header("Content-Type", "text/plain; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                    if streamer._mjpeg_active:
+                        self._mjpeg()
+                    else:
+                        body = b"Video is H.264 over RTP/UDP; use the GStreamer receiver."
+                        self.send_response(410)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -602,12 +703,30 @@ class VideoStreamer:
                     self.end_headers()
 
             def _html(self):
-                body = _HTML.encode()
+                html = _HTML_MJPEG if streamer._mjpeg_active else _HTML
+                body = html.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def _mjpeg(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=--frame")
+                self.end_headers()
+                try:
+                    while True:
+                        with streamer._mjpeg_lock:
+                            data = streamer._mjpeg_bytes
+                        if data:
+                            self.wfile.write(
+                                b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + data + b"\r\n"
+                            )
+                            self.wfile.flush()
+                        time.sleep(0.033)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
 
             def _status_json(self):
                 with streamer._status_lock:

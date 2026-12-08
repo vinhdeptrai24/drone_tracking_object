@@ -25,7 +25,7 @@ tracker_app/
   identity_guard.py         Hungarian assignment + HSV appearance re-ID
   guidance.py               Pixel error -> yaw-rate / forward (P controller)
   mavlink_out.py            MAVLink 2 output, dry-run default, GUIDED/armed gate
-  streamer.py               H.264 RTP/UDP sender + HTTP click/reset/status control
+  streamer.py               H.264 RTP/UDP sender + HTTP control; MJPEG fallback
   recorder.py               Per-frame CSV + annotated MP4
 tests/
   test_tracker_suite.py     pytest: guidance, failsafe, MAVLink, Kalman, guard
@@ -204,6 +204,13 @@ hardware encoder first and falls back automatically:
 | Packetizer | `rtph264pay` | `config-interval=1 pt=96` |
 | Sink | `udpsink` | `host=<--udp-host> port=<--udp-port> sync=false async=false` |
 
+If GStreamer cannot be loaded at all (e.g. a Windows laptop or a Pi without
+the GStreamer packages), the streamer degrades to **MJPEG over HTTP**: the
+control page on `--stream-port` serves a multipart JPEG feed instead of the
+RTP stream, so click-to-track, Reset and status still work. The log line
+`video: GStreamer unavailable — falling back to MJPEG over HTTP` marks the
+switch.
+
 Relevant flags:
 
 | Flag | Default | Meaning |
@@ -313,7 +320,7 @@ holds altitude.
 
 Going from a non-zero setpoint to zero **bypasses** the 10 Hz rate limit, so
 the non-zero → zero transition is never dropped (further zero refreshes flow
-at ≤ 10 Hz). `tools/mavlink_sim.py` prints `← hover` when it receives
+at ≤ 10 Hz). `tools/mavlink_sim.py` prints `* hover` when it receives
 that command, which makes the failsafe easy to demonstrate.
 
 Full message/type-mask documentation and link-loss behaviour:
@@ -353,7 +360,7 @@ python run.py --source /tmp/opencode/synthetic.mp4 --headless \
 ```
 
 The simulator prints every accepted setpoint at 10 Hz and marks zero-velocity
-commands with `← hover`. Add `--disarmed` to the simulator to confirm that the
+commands with `* hover`. Add `--disarmed` to the simulator to confirm that the
 safety gate blocks transmission. It also validates every setpoint against the
 SYSTEM_OVERVIEW §4.3 wire contract (`type_mask` 1479, `MAV_FRAME_BODY_NED`)
 and prints a `WARNING` on violation. It listens on 127.0.0.1 by default; pass

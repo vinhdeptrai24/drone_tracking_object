@@ -16,13 +16,14 @@ import logging
 import sys
 import threading
 from enum import Enum
+from typing import Tuple
 
 import cv2
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
-BBox = tuple[int, int, int, int]  # x, y, w, h
+BBox = Tuple[int, int, int, int]  # x, y, w, h
 
 
 class TrackState(str, Enum):
@@ -171,9 +172,7 @@ class YoloDetector:
         out: list[BBox] = []
         if res.boxes is None:
             return out
-        for box, cls in zip(
-            res.boxes.xyxy.cpu().numpy(), res.boxes.cls.cpu().numpy(), strict=False
-        ):
+        for box, cls in zip(res.boxes.xyxy.cpu().numpy(), res.boxes.cls.cpu().numpy()):
             if int(cls) not in self.wanted:
                 continue
             x1, y1, x2, y2 = box
