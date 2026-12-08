@@ -437,6 +437,7 @@ CH6 selects the ArduPilot flight-mode slot:
 | Task | Where |
 |---|---|
 | Flash / restore FC firmware | `fc-backup/README.md` |
+| Provision the Pi SD card (headless flash + repo payload) | `object_tracking/tools/flash_sd.sh` |
 | Restore parameters | `fc-backup/params/params-final-4.7.3.param` |
 | Install the Pi application | `object_tracking/PI_SETUP.md` |
 | Run headless with tracking | `object_tracking/README.md` (`--auto-acquire`) |

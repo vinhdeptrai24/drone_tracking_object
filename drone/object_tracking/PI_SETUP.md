@@ -10,6 +10,31 @@ Repository paths in this guide assume the Pi receives the module at
 
 ---
 
+## 0. Flash the SD card (headless, from the repo)
+
+`tools/flash_sd.sh` provisions a clean card in one step: it downloads the
+current Raspberry Pi OS Lite (arm64) image (sha256-verified) — or uses a
+local one passed with `--image` — writes it, configures a headless first
+boot (SSH user, ssh enabled, hostname `dronepi`), copies this repository to
+`/home/pi/drone`, and drops a `FIRST_BOOT.md` runbook next to it. Re-run it
+any time to start again from a clean card.
+
+```bash
+sudo tools/flash_sd.sh --card /dev/sdb                  # download + verify
+sudo tools/flash_sd.sh --card /dev/sdb \
+    --image ~/Downloads/raspios-trixie-arm64-lite.img.xz \
+    --laptop-ip 192.168.1.23                           # local image, baked IP
+```
+
+Safety: the target must be a removable 4-64 GiB whole-disk device with no
+mounted partitions; internal NVMe/eMMC are refused; the exact device path
+must be typed at the prompt; the script refuses to run unprivileged. After
+first boot: `ssh pi@dronepi.local` (password `raspberry` — change it), then
+follow `~/drone/FIRST_BOOT.md`. With this path, §1 below is already done
+(the module is on the card) and §2 can be pasted as-is.
+
+---
+
 ## 1. Copy the module to the Pi
 
 From the repository root on the development machine:

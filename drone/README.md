@@ -32,6 +32,11 @@ Flash `firmware/arducopter-4.7.3-omnibusf4pro.apj`, then load
 
 ### Raspberry Pi
 
+Provision a fresh SD card straight from this repo (downloads and
+sha256-verifies the OS image, enables headless SSH, copies the project):
+`sudo object_tracking/tools/flash_sd.sh --card /dev/sdb`, then boot and
+`ssh pi@dronepi.local`, and follow `~/drone/FIRST_BOOT.md`.
+
 Follow [`object_tracking/PI_SETUP.md`](object_tracking/PI_SETUP.md): install
 OpenCV and GStreamer from Debian, create the venv with
 `--system-site-packages`, then install `pymavlink scipy ultralytics`.
