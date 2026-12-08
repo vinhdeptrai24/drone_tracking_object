@@ -69,9 +69,14 @@ operator resets, or the process stops.
 Offline verification (no camera, no FC):
 
 ```bash
-.venv/bin/python -m pytest -q          # 13 unit tests
+.venv/bin/python -m pytest -q          # 13 unit + 13 integration tests
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
+
+The integration tests start `tools/mavlink_sim.py` on a localhost TCP port
+(~26 s, no hardware) and verify the safety gates, immediate-stop bypass,
+shutdown failsafe, and setpoint signs/clamps on the wire. Skip them with
+`pytest -m "not integration"`.
 
 Full procedure: [`object_tracking/README.md`](object_tracking/README.md) and
 [`object_tracking/PI_SETUP.md`](object_tracking/PI_SETUP.md).
@@ -85,8 +90,9 @@ Full procedure: [`object_tracking/README.md`](object_tracking/README.md) and
 - `--enable-control` is off by default; commands are dry-run until explicitly enabled.
 - The FC drops all setpoints unless armed and in GUIDED.
 - Target lost, operator reset, pause, browse mode, and process shutdown all send
-  `vx = vy = vz = 0`, `yaw_rate = 0`; a stop bypasses the 10 Hz rate limit so it
-  is never dropped.
+  `vx = vy = vz = 0`, `yaw_rate = 0`; the *first* stop after non-zero motion
+  bypasses the 10 Hz rate limit, so the non-zero → zero transition is never
+  dropped (further zero refreshes flow at ≤ 10 Hz).
 - On the FC side `FS_GCS_ENABLE = 0`, so the companion link is not a failsafe.
   Tracking is not a failsafe. Read the safety sections of the system overview
   before flying.

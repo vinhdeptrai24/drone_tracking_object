@@ -132,7 +132,7 @@ ls /dev/serial/by-id/
 ## 5. Verify before enabling the service
 
 ```bash
-.venv/bin/python -m pytest -q            # 13 unit tests, no hardware needed
+.venv/bin/python -m pytest -q            # 13 unit + 13 integration tests, no hardware needed
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/python tools/selftest.py
 ```

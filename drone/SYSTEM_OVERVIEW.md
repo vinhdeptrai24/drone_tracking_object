@@ -455,16 +455,24 @@ Paths in this table are relative to `drone/`.
 - FC artifacts are structurally valid (zlib payload sizes, STM32 vector
   tables, restore APJ equals the flash dump).
 - Offline tracker self-test passes (tracker, accuracy, yaw signs, approach).
-- `pytest` suite (13 tests) passes: guidance/proportional output, target-lost
+- `pytest` suite (26 tests) passes: guidance/proportional output, target-lost
   zero-velocity failsafe, MAVLink bitmask/gating/heartbeat handling, Kalman and
-  identity-guard edge cases.
+  identity-guard edge cases, plus 13 integration tests
+  (`tests/test_mavlink_sim_integration.py`, marked `integration`) that run
+  `tools/mavlink_sim.py` over localhost TCP and verify on the wire: the §4.4
+  gates (dry-run, disarmed, non-GUIDED, heartbeat timeout), the ~10 Hz rate
+  limit, the §4.5.1 immediate-stop bypass on target loss / operator reset, the
+  final zero-velocity setpoint on `run.py` SIGINT/SIGTERM, the §4.3/§5.7
+  yaw/forward signs and hard clamps (±30 °/s, ±0.6 m/s), and that the
+  simulator's §4.3 contract validation stays silent for well-formed traffic.
 - `ruff check` and `ruff format --check` are clean.
 - All Python files compile.
 - Headless operation requires `--auto-acquire`; without it, browse mode waits
   for a mouse click that can never arrive.
 - End-to-end smoke test against `tools/mavlink_sim.py` over TCP showed
   10 Hz setpoints, proportional yaw/forward output, and a final zero-velocity
-  command on shutdown.
+  command on shutdown; this scenario is now automated as the
+  `integration`-marked tests in `tests/test_mavlink_sim_integration.py`.
 
 **Not verifiable without hardware**
 
@@ -484,6 +492,11 @@ Paths in this table are relative to `drone/`.
   only (no integral term).
 - Distance is inferred from bbox height, so a crouching or partially occluded
   target changes the commanded forward speed.
+- With the default `desired_height_frac=0.30` the forward command is bounded
+  by 0.8 × 0.70 = **0.56 m/s**, so the ±0.6 m/s clamp never binds; the clamp
+  is only reachable when the operator locks a very close selection-time
+  reference (desired ≥ 0.75, `set_target_reference` clamps to [0.10, 0.80])
+  while the target appears very far away (bbox height < 5 % of the frame).
 - Video is best-effort UDP: frames are dropped when the encoder falls behind
   (a two-slot queue keeps latency bounded) and there is no RTP retransmission.
   A receiver must tolerate loss; keyframes repeat every second.
