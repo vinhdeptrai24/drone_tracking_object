@@ -155,6 +155,20 @@ Short headless smoke test with recording and video:
     --stream-port 8080 --udp-host <LAPTOP_IP> --udp-port 5600
 ```
 
+**No camera connected?** A synthetic-clip smoke test works with the system
+`python3` right after §2 (no venv, no YOLO, no MAVLink):
+
+```bash
+python3 tools/make_test_video.py /tmp/ball.mp4
+python3 run.py --source /tmp/ball.mp4 --headless --tracker kcf \
+    --roi 294,214,52,52 --detector none \
+    --stream-port 8080 --udp-host <LAPTOP_IP> --udp-port 5600
+```
+
+Bench-verified on the Pi 4 / Trixie card (2026-12-08): KCF tracked the clip
+at a 35 fps loop rate with 100 % tracked frames and a clean end-of-stream
+exit, streaming H.264/RTP to the laptop with the HTTP control UI up.
+
 With the FC connected (dry-run by default):
 
 ```bash
@@ -293,6 +307,10 @@ Safety:
 
 Use `--tracker kcf` on the Pi 4.
 
+Measured on the 2026-12-08 bench card (Pi 4, Trixie Lite, x264enc software
+encode after the hardware-encoder fallback): the synthetic-clip loop ran at
+**35 fps** (KCF, 640×480), comfortably above the estimates above.
+
 ---
 
 ## 10. Troubleshooting
@@ -310,6 +328,7 @@ Use `--tracker kcf` on the Pi 4.
 | `GStreamer/PyGObject unavailable` | `gi` not visible in the venv | Recreate venv with `--system-site-packages`; `sudo apt install python3-gi gir1.2-gstreamer-1.0` |
 | `video: ... is not installed` | Missing GStreamer plugin | Install `gstreamer1.0-plugins-good` / `-ugly` / `-bad` (§2) |
 | `video: no working H.264 encoder` | No hardware encoder and no `x264enc` | Install `gstreamer1.0-plugins-ugly`; check `gst-inspect-1.0 x264enc` |
+| `v4l2h264enc failed at runtime — falling back to x264enc` | Pi 4 bcm2835 codec fails on Trixie (bench-verified 2026-12) | Safe: software fallback sustains 35 fps at 640×480; for hardware encode investigate `/dev/video11` + firmware |
 | Receiver shows nothing | Wrong `--udp-host`, firewall, or port mismatch | Use laptop LAN IP, open UDP 5600, match `--udp-port` |
 | Video very laggy | CPU encoding at high resolution/bitrate | Lower `--stream-bitrate`, use `--tracker kcf`, 640×480 |
 

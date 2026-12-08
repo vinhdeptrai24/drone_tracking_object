@@ -42,7 +42,7 @@ wire protocol described in §4. There is deliberately no shared code package.
 | GPS | M8N 8M | SERIAL1 (UART1), 57 600 baud, protocol 5 |
 | RC receiver | FlySky FS-A8S | iBUS on pad `S` → SERIAL3 (USART6 RX), protocol 23 |
 | RC transmitter | FlySky i6 | 6 channels; CH6 = flight-mode switch |
-| Companion computer | **Raspberry Pi 4 Model B, 4 GB** | Raspberry Pi OS (version TBD) |
+| Companion computer | **Raspberry Pi 4 Model B, 4 GB** | Raspberry Pi OS **Trixie Lite** (Debian 13, 2026-12-05, arm64), Python 3.13 |
 | Camera | Logitech C270 (720p, 55° FOV) | USB UVC; CSI camera also supported by code |
 | Flight battery | LiPo 3S 2200 mAh 45C, XT60 | 9.9–12.6 V operating range |
 | Pi power (flight) | 5 V 3 A BEC on the F405 V3 stack | Bench setup uses a 5 V 3 A Type-C supply |
@@ -473,6 +473,15 @@ Paths in this table are relative to `drone/`.
   10 Hz setpoints, proportional yaw/forward output, and a final zero-velocity
   command on shutdown; this scenario is now automated as the
   `integration`-marked tests in `tests/test_mavlink_sim_integration.py`.
+- **Pi 4 bench stream test (2026-12-08, no camera, synthetic clip):** Trixie
+  Lite card flashed and booted headless (SSH, user `pi`); offline selftest
+  PASS on the Pi (0.68 px mean error, Debian OpenCV 4.10 contrib); KCF
+  tracked a 6000-frame clip at **35 fps loop rate, 100 % tracked, 0 lost
+  events**, clean end-of-stream exit; H.264/RTP/UDP video + HTTP control
+  verified end-to-end Pi → laptop (ffplay + `/status`). **Finding:** the
+  Pi 4 hardware encoder `v4l2h264enc` probes OK but fails at runtime on
+  Trixie ("Failed to process frame"); the designed fallback to software
+  `x264enc` engages and sustains 35 fps at 640×480.
 
 **Not verifiable without hardware**
 
@@ -482,7 +491,10 @@ Paths in this table are relative to `drone/`.
 - YOLOv8n accuracy/FPS on the Pi 4 with the actual camera and lighting.
 - Actual camera intrinsics (not used; distance is estimated from bbox height).
 - BEC margin under Pi 4 + camera + Wi-Fi load.
-- Raspberry Pi OS, OpenCV, and ultralytics versions on the deployed image.
+- Raspberry Pi OS and OpenCV are now pinned and verified on the deployed
+  card (Trixie Lite 2026-12-05, Python 3.13, Debian `python3-opencv` 4.10
+  with contrib trackers); **ultralytics version and YOLO FPS remain TBD**
+  until the full stack (`PI_SETUP.md` §3) is installed and a real camera is used.
 
 **Known code limitations**
 
@@ -533,3 +545,10 @@ Paths in this table are relative to `drone/`.
 5. Export YOLOv8n to NCNN/ONNX for the Pi and measure real FPS.
 6. Pin the deployed Python/OpenCV versions in `requirements.txt` or a
    constraints file.
+7. Investigate the `v4l2h264enc` runtime failure on the Pi 4 / Trixie bench
+   card (`/dev/video11` bcm2835 codec, firmware); hardware encode would free
+   CPU headroom for YOLO in flight. The `x264enc` fallback is verified.
+8. Run the **live-camera stream test** on the Pi (Logitech C270 — not
+   connected during the 2026-12-08 bench session, which used the synthetic
+   clip), then the full §3 stack: ultralytics YOLO + click-to-track +
+   identity guard, and a MAVLink bench pass (FC or `tools/mavlink_sim.py`).
