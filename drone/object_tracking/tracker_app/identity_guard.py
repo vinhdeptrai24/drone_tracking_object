@@ -132,8 +132,8 @@ def _build_cost_matrix(
 
     det_hists = [_color_hist(frame, d) for d in detections]
 
-    for i, (trk, ref_h) in enumerate(zip(tracks, ref_hists, strict=False)):
-        for j, (det, det_h) in enumerate(zip(detections, det_hists, strict=False)):
+    for i, (trk, ref_h) in enumerate(zip(tracks, ref_hists)):
+        for j, (det, det_h) in enumerate(zip(detections, det_hists)):
             iou_score = _iou(trk, det)
             appear_score = _hist_sim(ref_h, det_h)
             combined = alpha * iou_score + (1 - alpha) * appear_score
@@ -340,7 +340,7 @@ class IdentityGuard:
             w_ap = 1.0 - self.proximity_weight
             combined_scores = [
                 w_ap * ap + self.proximity_weight * pr
-                for ap, pr in zip(appear_scores, prox_scores, strict=False)
+                for ap, pr in zip(appear_scores, prox_scores)
             ]
             best_appear_j = int(np.argmax(combined_scores))
             best_appear_val = appear_scores[best_appear_j]

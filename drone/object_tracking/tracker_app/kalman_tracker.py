@@ -29,9 +29,11 @@ Usage
 
 from __future__ import annotations
 
+from typing import Tuple
+
 import numpy as np
 
-BBox = tuple[int, int, int, int]  # x, y, w, h
+BBox = Tuple[int, int, int, int]  # x, y, w, h
 
 
 def _center(bbox: BBox) -> tuple[float, float]:
