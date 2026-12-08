@@ -34,14 +34,17 @@ class Recorder:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         self.csv_path = os.path.join(out_dir, f"track-{stamp}.csv")
         self.video_path = os.path.join(out_dir, f"track-{stamp}.mp4") if write_video else None
-        self._csv = open(self.csv_path, "w", newline="")
-        self._writer = csv.DictWriter(self._csv, fieldnames=list(asdict(FrameRecord(0, 0, "", 0, 0, 0, 0, 0, 0, 0, 0))))
+        self._csv = open(self.csv_path, "w", newline="")  # noqa: SIM115 - kept open for the run
+        self._writer = csv.DictWriter(
+            self._csv, fieldnames=list(asdict(FrameRecord(0, 0, "", 0, 0, 0, 0, 0, 0, 0, 0)))
+        )
         self._writer.writeheader()
         self._video = None
         self._video_fps = video_fps
 
     def log(self, rec: FrameRecord) -> None:
         self._writer.writerow(asdict(rec))
+        self._csv.flush()
 
     def video(self, frame) -> None:
         if self.video_path is None:

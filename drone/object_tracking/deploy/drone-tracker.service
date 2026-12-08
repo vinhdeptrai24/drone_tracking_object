@@ -11,9 +11,14 @@ Group=pi
 WorkingDirectory=/home/pi/drone/object_tracking
 Environment=PYTHONUNBUFFERED=1
 
+# EDIT: LAN address of the operator laptop that receives the H.264/RTP video.
+Environment=TRACKER_UDP_HOST=192.168.1.50
+Environment=TRACKER_UDP_PORT=5600
+
 # --auto-acquire is required in headless mode (no mouse to click a target).
 # --enable-control only permits transmission; the FC still drops every setpoint
 # unless the vehicle is armed and in GUIDED.
+# Video is H.264 over RTP/UDP; --stream-port is the HTTP control UI only.
 ExecStart=/home/pi/drone/object_tracking/.venv/bin/python run.py \
     --source /dev/video0 \
     --detector yolo \
@@ -22,6 +27,8 @@ ExecStart=/home/pi/drone/object_tracking/.venv/bin/python run.py \
     --headless \
     --auto-acquire \
     --stream-port 8080 \
+    --udp-host ${TRACKER_UDP_HOST} \
+    --udp-port ${TRACKER_UDP_PORT} \
     --mavlink /dev/ttyACM0 \
     --enable-control \
     --record /home/pi/drone/object_tracking/runs

@@ -33,12 +33,16 @@ Flash `firmware/arducopter-4.7.3-omnibusf4pro.apj`, then load
 ### Raspberry Pi
 
 Follow [`object_tracking/PI_SETUP.md`](object_tracking/PI_SETUP.md): install
-OpenCV from Debian, create the venv with `--system-site-packages`, then install
-`pymavlink scipy ultralytics`. `ultralytics` pulls **non-contrib**
-`opencv-python`, which removes CSRT/KCF, so replace it with a contrib build:
+OpenCV and GStreamer from Debian, create the venv with
+`--system-site-packages`, then install `pymavlink scipy ultralytics`.
+`ultralytics` pulls **non-contrib** `opencv-python`, which removes CSRT/KCF, so
+replace it with a contrib build:
 
 ```bash
 cd object_tracking
+sudo apt install -y python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-tools \
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad gstreamer1.0-libav
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install pymavlink scipy ultralytics
 .venv/bin/pip uninstall -y opencv-python opencv-python-headless
@@ -47,13 +51,28 @@ python3 -m venv --system-site-packages .venv
 # Offline check (no camera, no FC)
 .venv/bin/python tools/selftest.py      # RESULT: PASS
 
-# Headless tracking, dry-run MAVLink
+# Headless tracking, dry-run MAVLink, H.264 video to the laptop
 .venv/bin/python run.py --source /dev/video0 --detector yolo \
     --identity-guard --tracker kcf --headless --auto-acquire \
-    --stream-port 8080 --mavlink /dev/ttyACM0
+    --stream-port 8080 --udp-host <LAPTOP_IP> --udp-port 5600 \
+    --mavlink /dev/ttyACM0
 ```
 
-Add `--enable-control` to transmit setpoints (armed + GUIDED only).
+The operator laptop receives H.264 over RTP/UDP on port 5600 and opens
+`http://<PI_IP>:8080` for click-to-track / Reset; receiver commands are in
+[`object_tracking/README.md`](object_tracking/README.md#live-video-h264-rtpudp).
+
+Add `--enable-control` to transmit setpoints (armed + GUIDED only). The tracker
+sends an immediate zero-velocity hover command whenever the target is lost, the
+operator resets, or the process stops.
+
+Offline verification (no camera, no FC):
+
+```bash
+.venv/bin/python -m pytest -q          # 13 unit tests
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
 Full procedure: [`object_tracking/README.md`](object_tracking/README.md) and
 [`object_tracking/PI_SETUP.md`](object_tracking/PI_SETUP.md).
 
@@ -65,7 +84,11 @@ Full procedure: [`object_tracking/README.md`](object_tracking/README.md) and
 - The pilot selects GUIDED on CH6 and can retake control at any time.
 - `--enable-control` is off by default; commands are dry-run until explicitly enabled.
 - The FC drops all setpoints unless armed and in GUIDED.
-- Tracking is not a failsafe. Read the safety sections of the system overview
+- Target lost, operator reset, pause, browse mode, and process shutdown all send
+  `vx = vy = vz = 0`, `yaw_rate = 0`; a stop bypasses the 10 Hz rate limit so it
+  is never dropped.
+- On the FC side `FS_GCS_ENABLE = 0`, so the companion link is not a failsafe.
+  Tracking is not a failsafe. Read the safety sections of the system overview
   before flying.
 
 ---
@@ -85,9 +108,11 @@ drone/
     ├── README.md
     ├── PI_SETUP.md
     ├── requirements.txt
+    ├── pyproject.toml        # ruff + pytest configuration
     ├── run.py
     ├── tracker_app/          # vision, guidance, MAVLink, recording
-    ├── tools/                # selftest, preflight, diagnostics
+    ├── tests/                # pytest suite (no hardware required)
+    ├── tools/                # selftest, preflight, mavlink sim, diagnostics
     ├── deploy/               # systemd unit
     └── runs/                 # historical logs and recordings
 ```

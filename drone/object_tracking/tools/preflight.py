@@ -26,18 +26,26 @@ try:
     from pymavlink import mavutil
 except ImportError:
     import sys as _sys
-    _sys.stderr.write("missing python dependencies for this tool.\n"
-                      "run it with the project venv:\n"
-                      "    ./.venv/bin/python tools/preflight.py ...\n"
-                      "or activate it first:\n"
-                      "    source .venv/bin/activate\n")
-    raise SystemExit(2)
+
+    _sys.stderr.write(
+        "missing python dependencies for this tool.\n"
+        "run it with the project venv:\n"
+        "    ./.venv/bin/python tools/preflight.py ...\n"
+        "or activate it first:\n"
+        "    source .venv/bin/activate\n"
+    )
+    raise SystemExit(2) from None
 
 
 # MAV_SYS_STATUS_SENSOR bits
 SENSORS = {
-    1 << 0: "gyro", 1 << 1: "accel", 1 << 2: "mag", 1 << 3: "baro",
-    1 << 5: "gps", 1 << 16: "rc", 1 << 25: "battery",
+    1 << 0: "gyro",
+    1 << 1: "accel",
+    1 << 2: "mag",
+    1 << 3: "baro",
+    1 << 5: "gps",
+    1 << 16: "rc",
+    1 << 25: "battery",
 }
 
 GPS_FIX = {0: "NO_GPS", 1: "NO_FIX", 2: "2D", 3: "3D", 4: "DGPS", 5: "RTK_FLOAT", 6: "RTK_FIXED"}
@@ -54,13 +62,27 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     m = mavutil.mavlink_connection(args.port, baud=115200, source_system=255, source_component=190)
-    m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+    m.mav.heartbeat_send(
+        mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0
+    )
     m.wait_heartbeat(timeout=15)
-    m.mav.request_data_stream_send(m.target_system, m.target_component,
-                                   mavutil.mavlink.MAV_DATA_STREAM_ALL, 4, 1)
+    m.mav.request_data_stream_send(
+        m.target_system, m.target_component, mavutil.mavlink.MAV_DATA_STREAM_ALL, 4, 1
+    )
     for mid in (1, 24, 65, 193, 147):
-        m.mav.command_long_send(m.target_system, m.target_component,
-                                mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE, 0, mid, 0, 0, 0, 0, 0, 0)
+        m.mav.command_long_send(
+            m.target_system,
+            m.target_component,
+            mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE,
+            0,
+            mid,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
         time.sleep(0.1)
 
     health = None
@@ -74,15 +96,15 @@ def main(argv=None) -> int:
         if not msg:
             continue
         t = msg.get_type()
-        if t == 'SYS_STATUS':
+        if t == "SYS_STATUS":
             health = msg
-        elif t == 'GPS_RAW_INT':
+        elif t == "GPS_RAW_INT":
             gps = msg
-        elif t == 'RC_CHANNELS':
+        elif t == "RC_CHANNELS":
             rc = msg
-        elif t == 'BATTERY_STATUS':
+        elif t == "BATTERY_STATUS":
             batt = msg
-        elif t == 'EKF_STATUS_REPORT':
+        elif t == "EKF_STATUS_REPORT":
             ekf = msg
 
     problems: list[str] = []
@@ -100,7 +122,9 @@ def main(argv=None) -> int:
         problems.append("no SYS_STATUS")
 
     if rc and rc.chancount:
-        print(f"rc       : {rc.chancount} channels  thr={rc.chan3_raw} mode-sw={getattr(rc,'chan6_raw',0)}")
+        print(
+            f"rc       : {rc.chancount} channels  thr={rc.chan3_raw} mode-sw={getattr(rc, 'chan6_raw', 0)}"
+        )
         if rc.chan3_raw > 1100:
             warnings.append(f"throttle stick is at {rc.chan3_raw} (arm with it low)")
     else:
@@ -133,12 +157,23 @@ def main(argv=None) -> int:
             warnings.append(f"pack only {v:.2f} V — charge before flying")
 
     # ArduPilot's own pre-arm verdict
-    m.mav.command_long_send(m.target_system, m.target_component,
-                            mavutil.mavlink.MAV_CMD_RUN_PREARM_CHECKS, 0, 0, 0, 0, 0, 0, 0, 0)
+    m.mav.command_long_send(
+        m.target_system,
+        m.target_component,
+        mavutil.mavlink.MAV_CMD_RUN_PREARM_CHECKS,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
     t0 = time.time()
     texts = []
     while time.time() - t0 < 6:
-        msg = m.recv_match(type='STATUSTEXT', blocking=True, timeout=1)
+        msg = m.recv_match(type="STATUSTEXT", blocking=True, timeout=1)
         if msg:
             texts.append(msg.text)
     bad = [t for t in texts if any(k in t for k in ("PreArm", "Arm:", "failsafe", "Failsafe"))]

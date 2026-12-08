@@ -33,7 +33,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional, Tuple  # noqa: F401 (Tuple used in annotation)
 
 import cv2
 import numpy as np
@@ -41,8 +40,8 @@ from scipy.optimize import linear_sum_assignment
 
 from .objecttracker import BBox
 
-
 # ──────────────────────────────────────────────────────────── helpers ────────
+
 
 def _iou(a: BBox, b: BBox) -> float:
     """Intersection-over-Union for two (x, y, w, h) boxes."""
@@ -82,7 +81,7 @@ def _hist_sim(h1: np.ndarray, h2: np.ndarray) -> float:
     return float(1.0 - dist)
 
 
-def _detections_overlapping(detections: List[BBox], overlap_thresh: float = 0.15) -> bool:
+def _detections_overlapping(detections: list[BBox], overlap_thresh: float = 0.15) -> bool:
     """Return True if any two detected boxes overlap — signals crossing/occlusion."""
     for i in range(len(detections)):
         for j in range(i + 1, len(detections)):
@@ -93,19 +92,21 @@ def _detections_overlapping(detections: List[BBox], overlap_thresh: float = 0.15
 
 def _proximity_score(box_a: BBox, box_b: BBox, frame_w: int, frame_h: int) -> float:
     """1.0 when centres coincide, 0.0 when at opposite corners."""
+    diag = (frame_w**2 + frame_h**2) ** 0.5
+    if diag <= 0.0:
+        return 0.0
     ax = box_a[0] + box_a[2] / 2
     ay = box_a[1] + box_a[3] / 2
     bx = box_b[0] + box_b[2] / 2
     by = box_b[1] + box_b[3] / 2
     dist = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
-    diag = (frame_w ** 2 + frame_h ** 2) ** 0.5
     return max(0.0, 1.0 - dist / diag)
 
 
 def _build_cost_matrix(
-    tracks: List[BBox],
-    detections: List[BBox],
-    ref_hists: List[np.ndarray],
+    tracks: list[BBox],
+    detections: list[BBox],
+    ref_hists: list[np.ndarray],
     frame,
     alpha: float = 0.5,
 ) -> np.ndarray:
@@ -126,39 +127,41 @@ def _build_cost_matrix(
     alpha      : weight of IoU vs appearance (0 = appearance only, 1 = IoU only)
     """
     n_tracks = len(tracks)
-    n_dets   = len(detections)
+    n_dets = len(detections)
     cost = np.ones((n_tracks, n_dets), dtype=float)
 
     det_hists = [_color_hist(frame, d) for d in detections]
 
-    for i, (trk, ref_h) in enumerate(zip(tracks, ref_hists)):
-        for j, (det, det_h) in enumerate(zip(detections, det_hists)):
-            iou_score    = _iou(trk, det)
+    for i, (trk, ref_h) in enumerate(zip(tracks, ref_hists, strict=False)):
+        for j, (det, det_h) in enumerate(zip(detections, det_hists, strict=False)):
+            iou_score = _iou(trk, det)
             appear_score = _hist_sim(ref_h, det_h)
-            combined     = alpha * iou_score + (1 - alpha) * appear_score
-            cost[i, j]   = 1.0 - combined   # minimise → maximise combined
+            combined = alpha * iou_score + (1 - alpha) * appear_score
+            cost[i, j] = 1.0 - combined  # minimise → maximise combined
 
     return cost
 
 
 # ──────────────────────────────────────────────────────── public types ───────
 
+
 class GuardStatus(str, Enum):
-    CONFIRMED  = "CONFIRMED"   # CSRT is on the right person
-    CORRECTED  = "CORRECTED"   # CSRT was wrong; we fixed it
-    UNCERTAIN  = "UNCERTAIN"   # can't verify — target may be occluded
-    LOST       = "LOST"        # uncertain for too long; go to browse
+    CONFIRMED = "CONFIRMED"  # CSRT is on the right person
+    CORRECTED = "CORRECTED"  # CSRT was wrong; we fixed it
+    UNCERTAIN = "UNCERTAIN"  # can't verify — target may be occluded
+    LOST = "LOST"  # uncertain for too long; go to browse
 
 
 @dataclass
 class GuardResult:
-    status:     GuardStatus
-    box:        Optional[BBox]   # corrected box when CORRECTED, else None
-    confidence: float            # 0–1 appearance similarity to reference
-    note:       str = ""
+    status: GuardStatus
+    box: BBox | None  # corrected box when CORRECTED, else None
+    confidence: float  # 0–1 appearance similarity to reference
+    note: str = ""
 
 
 # ──────────────────────────────────────────────────────── main class ─────────
+
 
 class IdentityGuard:
     """
@@ -180,66 +183,66 @@ class IdentityGuard:
 
     def __init__(
         self,
-        check_every:           int   = 2,
-        iou_thresh:            float = 0.20,
-        appear_thresh:         float = 0.45,
-        correction_thresh:     float = 0.55,
-        appear_margin:         float = 0.08,
-        patience:              int   = 10,
-        alpha:                 float = 0.5,
-        hist_lr:               float = 0.05,
-        occlusion_overlap:     float = 0.15,
-        occlusion_patience:    int   = 20,
-        post_occlusion_frames: int   = 6,
-        proximity_weight:      float = 0.30,
+        check_every: int = 2,
+        iou_thresh: float = 0.20,
+        appear_thresh: float = 0.45,
+        correction_thresh: float = 0.55,
+        appear_margin: float = 0.08,
+        patience: int = 10,
+        alpha: float = 0.5,
+        hist_lr: float = 0.05,
+        occlusion_overlap: float = 0.15,
+        occlusion_patience: int = 20,
+        post_occlusion_frames: int = 6,
+        proximity_weight: float = 0.30,
     ) -> None:
-        self.check_every           = check_every
-        self.iou_thresh            = iou_thresh
-        self.appear_thresh         = appear_thresh
-        self.correction_thresh     = correction_thresh
-        self.appear_margin         = appear_margin
-        self.patience              = patience
-        self.alpha                 = alpha
-        self.hist_lr               = hist_lr
-        self.occlusion_overlap     = occlusion_overlap
-        self.occlusion_patience    = occlusion_patience
+        self.check_every = check_every
+        self.iou_thresh = iou_thresh
+        self.appear_thresh = appear_thresh
+        self.correction_thresh = correction_thresh
+        self.appear_margin = appear_margin
+        self.patience = patience
+        self.alpha = alpha
+        self.hist_lr = hist_lr
+        self.occlusion_overlap = occlusion_overlap
+        self.occlusion_patience = occlusion_patience
         self.post_occlusion_frames = post_occlusion_frames
-        self.proximity_weight      = proximity_weight
+        self.proximity_weight = proximity_weight
 
-        self._ref_hist:          Optional[np.ndarray] = None
-        self._ref_wh:            Tuple[int, int]      = (80, 180)
-        self._last_good_box:     Optional[BBox]       = None
-        self._uncertain_count:   int                  = 0
-        self._occlusion_count:   int                  = 0
-        self._frame_counter:     int                  = 0
-        self._occlusion_active:  bool                 = False
-        self._post_occ_counter:  int                  = 0
+        self._ref_hist: np.ndarray | None = None
+        self._ref_wh: tuple[int, int] = (80, 180)
+        self._last_good_box: BBox | None = None
+        self._uncertain_count: int = 0
+        self._occlusion_count: int = 0
+        self._frame_counter: int = 0
+        self._occlusion_active: bool = False
+        self._post_occ_counter: int = 0
 
     # ---------------------------------------------------------------- public
     def register(self, frame, bbox: BBox) -> None:
         """Call once when the operator selects a new target."""
-        self._ref_hist        = _color_hist(frame, bbox)
-        self._ref_wh          = (max(1, bbox[2]), max(1, bbox[3]))
-        self._last_good_box   = bbox
+        self._ref_hist = _color_hist(frame, bbox)
+        self._ref_wh = (max(1, bbox[2]), max(1, bbox[3]))
+        self._last_good_box = bbox
         self._uncertain_count = 0
-        self._frame_counter   = 0
+        self._frame_counter = 0
 
     def reset(self) -> None:
         """Call when the tracker is reset (operator presses r / browse mode)."""
-        self._ref_hist         = None
-        self._ref_wh           = (80, 180)
-        self._last_good_box    = None
-        self._uncertain_count  = 0
-        self._occlusion_count  = 0
-        self._frame_counter    = 0
+        self._ref_hist = None
+        self._ref_wh = (80, 180)
+        self._last_good_box = None
+        self._uncertain_count = 0
+        self._occlusion_count = 0
+        self._frame_counter = 0
         self._occlusion_active = False
         self._post_occ_counter = 0
 
     def verify(
         self,
         frame,
-        csrt_box:   BBox,
-        detections: List[BBox],
+        csrt_box: BBox,
+        detections: list[BBox],
     ) -> GuardResult:
         """
         Call every frame with the current CSRT box and latest YOLO detections.
@@ -276,14 +279,16 @@ class IdentityGuard:
                 return self._uncertain("occlusion too long, resetting occlusion counter")
             # Don't burn normal patience during crossing; return UNCERTAIN directly
             return GuardResult(
-                GuardStatus.UNCERTAIN, None, 0.0,
+                GuardStatus.UNCERTAIN,
+                None,
+                0.0,
                 f"occlusion ({self._occlusion_count}/{self.occlusion_patience}): "
                 "detections overlap, freeze correction",
             )
         elif self._occlusion_active:
             # People just separated — start post-occlusion cooldown
             self._occlusion_active = False
-            self._occlusion_count  = 0
+            self._occlusion_count = 0
             self._post_occ_counter = self.post_occlusion_frames
         if self._post_occ_counter > 0:
             self._post_occ_counter -= 1
@@ -292,33 +297,33 @@ class IdentityGuard:
         # Single track (csrt_box) vs N detections.
         # Build 1×N cost matrix and solve optimal assignment.
         cost = _build_cost_matrix(
-            tracks     = [csrt_box],
-            detections = detections,
-            ref_hists  = [self._ref_hist],
-            frame      = frame,
-            alpha      = self.alpha,
+            tracks=[csrt_box],
+            detections=detections,
+            ref_hists=[self._ref_hist],
+            frame=frame,
+            alpha=self.alpha,
         )
-        row_ind, col_ind = linear_sum_assignment(cost)
-        # row_ind == [0], col_ind == [best_j] for 1-track case
-        best_j       = int(col_ind[0])
-        best_cost    = float(cost[0, best_j])
-        best_score   = 1.0 - best_cost          # combined IoU+appearance
+        _row_ind, col_ind = linear_sum_assignment(cost)
+        # For a 1×N matrix the assignment is simply the best single column.
+        best_j = int(col_ind[0])
 
         assigned_det = detections[best_j]
-        iou_val      = _iou(csrt_box, assigned_det)
-        appear_val   = _hist_sim(self._ref_hist, _color_hist(frame, assigned_det))
+        iou_val = _iou(csrt_box, assigned_det)
+        appear_val = _hist_sim(self._ref_hist, _color_hist(frame, assigned_det))
 
         # ── Case A: CSRT is on correct detection ──────────────────────────
         if iou_val >= self.iou_thresh and appear_val >= self.appear_thresh:
-            self._last_good_box   = assigned_det
+            self._last_good_box = assigned_det
             self._uncertain_count = 0
             # Slowly update reference as lighting/pose changes
             new_hist = _color_hist(frame, assigned_det)
-            blended  = (1 - self.hist_lr) * self._ref_hist + self.hist_lr * new_hist
-            norm     = np.linalg.norm(blended)
+            blended = (1 - self.hist_lr) * self._ref_hist + self.hist_lr * new_hist
+            norm = np.linalg.norm(blended)
             self._ref_hist = blended / norm if norm > 0 else blended
             return GuardResult(
-                GuardStatus.CONFIRMED, None, appear_val,
+                GuardStatus.CONFIRMED,
+                None,
+                appear_val,
                 f"hungarian→det[{best_j}] iou={iou_val:.2f} sim={appear_val:.2f}",
             )
 
@@ -326,10 +331,7 @@ class IdentityGuard:
         fh, fw = frame.shape[:2]
         ref_box = self._last_good_box or csrt_box
 
-        appear_scores = [
-            _hist_sim(self._ref_hist, _color_hist(frame, d))
-            for d in detections
-        ]
+        appear_scores = [_hist_sim(self._ref_hist, _color_hist(frame, d)) for d in detections]
 
         # During post-occlusion cooldown, blend appearance with proximity to
         # last-known position so we pick the person who exited where target was.
@@ -338,12 +340,12 @@ class IdentityGuard:
             w_ap = 1.0 - self.proximity_weight
             combined_scores = [
                 w_ap * ap + self.proximity_weight * pr
-                for ap, pr in zip(appear_scores, prox_scores)
+                for ap, pr in zip(appear_scores, prox_scores, strict=False)
             ]
-            best_appear_j   = int(np.argmax(combined_scores))
+            best_appear_j = int(np.argmax(combined_scores))
             best_appear_val = appear_scores[best_appear_j]
         else:
-            best_appear_j   = int(np.argmax(appear_scores))
+            best_appear_j = int(np.argmax(appear_scores))
             best_appear_val = appear_scores[best_appear_j]
 
         # Require a higher bar to actually correct to a different box.
@@ -354,8 +356,7 @@ class IdentityGuard:
 
         # During and right after occlusion, require a larger appearance margin.
         effective_margin = (
-            self.appear_margin * 2.0 if self._post_occ_counter > 0
-            else self.appear_margin
+            self.appear_margin * 2.0 if self._post_occ_counter > 0 else self.appear_margin
         )
         # If multiple people detected, the best must be clearly dominant.
         if len(appear_scores) > 1:
@@ -369,28 +370,22 @@ class IdentityGuard:
 
         # Size consistency: corrected box should not be wildly different in size.
         correct_box = detections[best_appear_j]
-        ref_area    = self._ref_wh[0] * self._ref_wh[1]
-        det_area    = correct_box[2] * correct_box[3]
-        if not (0.2 <= det_area / ref_area <= 5.0):
-            return self._uncertain(
-                f"size mismatch: det_area={det_area} ref_area={ref_area}"
-            )
+        ref_area = self._ref_wh[0] * self._ref_wh[1]
+        det_area = correct_box[2] * correct_box[3]
+        if ref_area <= 0 or det_area <= 0 or not (0.2 <= det_area / ref_area <= 5.0):
+            return self._uncertain(f"size mismatch: det_area={det_area} ref_area={ref_area}")
 
-        self._last_good_box   = correct_box
+        self._last_good_box = correct_box
         self._uncertain_count = 0
         note = (
             f"drift corrected via hungarian: assigned_iou={iou_val:.2f} "
             f"assigned_sim={appear_val:.2f} → "
             f"correct det[{best_appear_j}] sim={best_appear_val:.2f}"
         )
-        return GuardResult(GuardStatus.CORRECTED, correct_box,
-                           best_appear_val, note)
-
-        # ── Case C: nothing matches ────────────────────────────────────────
-        # (unreachable: all paths above already return)
+        return GuardResult(GuardStatus.CORRECTED, correct_box, best_appear_val, note)
 
     @property
-    def last_good_box(self) -> Optional[BBox]:
+    def last_good_box(self) -> BBox | None:
         return self._last_good_box
 
     # --------------------------------------------------------------- private
@@ -398,7 +393,10 @@ class IdentityGuard:
         self._uncertain_count += 1
         if self._uncertain_count >= self.patience:
             self.reset()
-            return GuardResult(GuardStatus.LOST, None, 0.0,
-                               f"patience exceeded — {note}")
-        return GuardResult(GuardStatus.UNCERTAIN, None, 0.0,
-                           f"uncertain {self._uncertain_count}/{self.patience} — {note}")
+            return GuardResult(GuardStatus.LOST, None, 0.0, f"patience exceeded — {note}")
+        return GuardResult(
+            GuardStatus.UNCERTAIN,
+            None,
+            0.0,
+            f"uncertain {self._uncertain_count}/{self.patience} — {note}",
+        )

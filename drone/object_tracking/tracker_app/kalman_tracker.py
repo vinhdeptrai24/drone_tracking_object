@@ -29,14 +29,12 @@ Usage
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
-
 import numpy as np
 
-BBox = Tuple[int, int, int, int]   # x, y, w, h
+BBox = tuple[int, int, int, int]  # x, y, w, h
 
 
-def _center(bbox: BBox) -> Tuple[float, float]:
+def _center(bbox: BBox) -> tuple[float, float]:
     x, y, w, h = bbox
     return x + w / 2.0, y + h / 2.0
 
@@ -64,26 +62,25 @@ class KalmanBoxTracker:
         # ── state transition: constant-velocity model ──────────────────────
         self.F = np.array(
             [
-                [1, 0, dt,  0],
-                [0, 1,  0, dt],
-                [0, 0,  1,  0],
-                [0, 0,  0,  1],
+                [1, 0, dt, 0],
+                [0, 1, 0, dt],
+                [0, 0, 1, 0],
+                [0, 0, 0, 1],
             ],
             dtype=float,
         )
 
         # ── measurement matrix: observe only position ──────────────────────
         self.H = np.array(
-            [[1, 0, 0, 0],
-             [0, 1, 0, 0]],
+            [[1, 0, 0, 0], [0, 1, 0, 0]],
             dtype=float,
         )
 
         # ── noise covariances ──────────────────────────────────────────────
-        q = process_std ** 2
+        q = process_std**2
         self.Q = np.diag([q * dt**2, q * dt**2, q, q])  # process noise
-        r = meas_std ** 2
-        self.R = np.diag([r, r])                          # measurement noise
+        r = meas_std**2
+        self.R = np.diag([r, r])  # measurement noise
 
         # ── initial state ──────────────────────────────────────────────────
         cx, cy = _center(bbox)
@@ -93,12 +90,12 @@ class KalmanBoxTracker:
         self.P = np.diag([r, r, 1000.0, 1000.0])
 
         # diagnostics
-        self.age              = 0    # total frames seen
-        self.hits             = 1    # measurement updates received
-        self.frames_since_hit = 0    # frames since last measurement update
+        self.age = 0  # total frames seen
+        self.hits = 1  # measurement updates received
+        self.frames_since_hit = 0  # frames since last measurement update
 
     # ---------------------------------------------------------------- public
-    def predict(self) -> Tuple[float, float]:
+    def predict(self) -> tuple[float, float]:
         """Advance state one frame; return predicted (cx, cy)."""
         self.x = self.F @ self.x
         self.P = self.F @ self.P @ self.F.T + self.Q
@@ -106,18 +103,24 @@ class KalmanBoxTracker:
         self.frames_since_hit += 1
         return float(self.x[0, 0]), float(self.x[1, 0])
 
-    def update(self, bbox: BBox) -> Tuple[float, float]:
+    def update(self, bbox: BBox) -> tuple[float, float]:
         """
         Incorporate a new measurement; return corrected (cx, cy).
 
-        Call once per frame when CSRT (or YOLO) gives a valid box.
+        Call once per frame when CSRT (or YOLO) gives a valid box. If
+        ``predict()`` has not yet been called for this frame step, a prediction
+        step is performed automatically so position-velocity cross-covariance
+        is updated properly.
         """
+        if self.frames_since_hit == 0:
+            self.predict()
+
         cx, cy = _center(bbox)
         z = np.array([[cx], [cy]], dtype=float)
 
-        S = self.H @ self.P @ self.H.T + self.R          # innovation cov
-        K = self.P @ self.H.T @ np.linalg.inv(S)         # Kalman gain
-        y = z - self.H @ self.x                           # innovation
+        S = self.H @ self.P @ self.H.T + self.R  # innovation cov
+        K = self.P @ self.H.T @ np.linalg.inv(S)  # Kalman gain
+        y = z - self.H @ self.x  # innovation
 
         self.x = self.x + K @ y
         self.P = (np.eye(4) - K @ self.H) @ self.P
@@ -139,14 +142,15 @@ class KalmanBoxTracker:
         y = int(round(cy - h / 2))
         return (x, y, w, h)
 
-    def predict_bbox(self, last_wh: Tuple[int, int]) -> BBox:
+    def predict_bbox(self, last_wh: tuple[int, int]) -> BBox:
         """
-        Predict next-frame bbox from current velocity estimate.
+        Predict next-frame bbox from current state/velocity estimate.
         Used when CSRT has lost the target (brief occlusion).
         """
         w, h = last_wh
-        cx = float(self.x[0, 0]) + float(self.x[2, 0])  # cx + vx
-        cy = float(self.x[1, 0]) + float(self.x[3, 0])  # cy + vy
+        step_dt = self.dt if self.frames_since_hit == 0 else 0.0
+        cx = float(self.x[0, 0]) + float(self.x[2, 0]) * step_dt
+        cy = float(self.x[1, 0]) + float(self.x[3, 0]) * step_dt
         x = int(round(cx - w / 2))
         y = int(round(cy - h / 2))
         return (x, y, w, h)
@@ -163,9 +167,9 @@ class KalmanBoxTracker:
         self.frames_since_hit = 0
 
     @property
-    def velocity(self) -> Tuple[float, float]:
+    def velocity(self) -> tuple[float, float]:
         return float(self.x[2, 0]), float(self.x[3, 0])
 
     @property
-    def center(self) -> Tuple[float, float]:
+    def center(self) -> tuple[float, float]:
         return float(self.x[0, 0]), float(self.x[1, 0])

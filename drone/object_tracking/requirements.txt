@@ -9,6 +9,14 @@ ultralytics>=8.0
 # MAVLink guidance output
 pymavlink>=2.4
 
+# Video transport (H.264 RTP/UDP) uses GStreamer + PyGObject. These are
+# system packages, not pip packages; install them on the Pi with:
+#   sudo apt install python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-tools \
+#       gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+#       gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad gstreamer1.0-libav
+# x264enc lives in plugins-ugly; v4l2h264enc/rtph264pay/udpsink in plugins-good.
+# Create the venv with --system-site-packages so `import gi` works.
+
 # IMPORTANT — OpenCV package conflict:
 # ultralytics declares opencv-python (non-contrib) as a dependency. If that
 # package provides cv2, the CSRT/KCF trackers are missing and tracking fails at
@@ -20,3 +28,11 @@ pymavlink>=2.4
 # On a headless Raspberry Pi, use opencv-contrib-python-headless instead.
 # Verify with:
 #   python -c "import cv2; print(cv2.__version__, hasattr(cv2,'TrackerCSRT_create'))"
+
+# ---------------------------------------------------------------------------
+# Development / CI tooling (not needed at runtime):
+#   pip install pytest ruff
+#
+#   python -m pytest -q                     # unit tests (tests/)
+#   ruff check . && ruff format --check .    # lint + format (pyproject.toml)
+

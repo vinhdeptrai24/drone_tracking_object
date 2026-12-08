@@ -1,0 +1,22 @@
+# Tooling configuration for the Raspberry Pi companion application.
+#
+# Lint:    .venv/bin/ruff check .
+# Format:  .venv/bin/ruff format --check .
+# Tests:   .venv/bin/python -m pytest -q
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = [".venv", "runs", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = [
+    "E501",    # long lines are allowed for URLs/comments (formatter handles code)
+    "B008",    # argparse/argument defaults are intentional
+    "SIM105",  # contextlib.suppress is not always clearer than try/except/pass
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
