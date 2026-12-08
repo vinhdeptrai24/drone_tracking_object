@@ -473,15 +473,20 @@ Paths in this table are relative to `drone/`.
   10 Hz setpoints, proportional yaw/forward output, and a final zero-velocity
   command on shutdown; this scenario is now automated as the
   `integration`-marked tests in `tests/test_mavlink_sim_integration.py`.
-- **Pi 4 bench stream test (2026-12-08, no camera, synthetic clip):** Trixie
-  Lite card flashed and booted headless (SSH, user `pi`); offline selftest
-  PASS on the Pi (0.68 px mean error, Debian OpenCV 4.10 contrib); KCF
-  tracked a 6000-frame clip at **35 fps loop rate, 100 % tracked, 0 lost
-  events**, clean end-of-stream exit; H.264/RTP/UDP video + HTTP control
-  verified end-to-end Pi → laptop (ffplay + `/status`). **Finding:** the
-  Pi 4 hardware encoder `v4l2h264enc` probes OK but fails at runtime on
-  Trixie ("Failed to process frame"); the designed fallback to software
-  `x264enc` engages and sustains 35 fps at 640×480.
+- **Pi 4 bench verification (2026-12-08/09, no camera, synthetic clip):**
+  Trixie Lite card flashed and booted headless (SSH, user `pi`); offline
+  selftest PASS on the Pi (0.68 px mean error, Debian OpenCV 4.10 contrib);
+  the `PI_SETUP.md` §3 deployment venv drives the app end-to-end: KCF
+  tracked a 6000-frame clip at **35.7 fps loop rate, 99–100 % tracked,
+  0 lost events**, clean end-of-stream exit; H.264/RTP/UDP video + HTTP
+  control verified Pi → laptop (ffplay + `/status`); and the **full
+  26-test suite passes on the Pi itself** (ARM, venv, ~50 s), including
+  the `mavlink_sim.py` wire gates and the SIGINT/SIGTERM shutdown
+  failsafe. The laptop side was verified symmetrically from the project
+  `.venv` (1200-frame clip, 196.6 fps, 100 % tracked, clean exit).
+  **Finding:** the Pi 4 hardware encoder `v4l2h264enc` probes OK but fails
+  at runtime on Trixie ("Failed to process frame"); the designed fallback
+  to software `x264enc` engages and sustains 35 fps at 640×480.
 
 **Not verifiable without hardware**
 

@@ -329,6 +329,7 @@ encode after the hardware-encoder fallback): the synthetic-clip loop ran at
 | `video: ... is not installed` | Missing GStreamer plugin | Install `gstreamer1.0-plugins-good` / `-ugly` / `-bad` (§2) |
 | `video: no working H.264 encoder` | No hardware encoder and no `x264enc` | Install `gstreamer1.0-plugins-ugly`; check `gst-inspect-1.0 x264enc` |
 | `v4l2h264enc failed at runtime — falling back to x264enc` | Pi 4 bcm2835 codec fails on Trixie (bench-verified 2026-12) | Safe: software fallback sustains 35 fps at 640×480; for hardware encode investigate `/dev/video11` + firmware |
+| `pip install` on the Pi: PyPI retries / `Errno 28 No space left` | Flaky international route; RAM-backed `/tmp` too small for torch-sized wheels (bench-verified 2026-12) | Use `--no-cache-dir --timeout 60 --retries 8`; install the lean set (`pymavlink pytest ruff`) first and add `ultralytics` separately (~1 GB) |
 | Receiver shows nothing | Wrong `--udp-host`, firewall, or port mismatch | Use laptop LAN IP, open UDP 5600, match `--udp-port` |
 | Video very laggy | CPU encoding at high resolution/bitrate | Lower `--stream-bitrate`, use `--tracker kcf`, 640×480 |
 
