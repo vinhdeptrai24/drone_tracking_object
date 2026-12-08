@@ -14,6 +14,11 @@ The simulator answers with a 1 Hz ``HEARTBEAT`` that reports **armed** and
 **GUIDED** (override with ``--disarmed`` / ``--mode``), so the tracker's safety
 gate can be exercised end-to-end without a flight controller and without
 ``--bypass-arm-check``.
+
+Every received ``SET_POSITION_TARGET_LOCAL_NED`` is checked against the
+SYSTEM_OVERVIEW §4.3 wire contract (``type_mask`` 1479, ``MAV_FRAME_BODY_NED``);
+violations print a ``WARNING`` line.  The listener binds 127.0.0.1 by default —
+pass ``--bind 0.0.0.0`` to accept a tracker running on another machine.
 """
 
 from __future__ import annotations
@@ -33,6 +38,12 @@ from pymavlink.dialects.v20 import ardupilotmega as mavlink2
 DEFAULT_PORT = 14550
 GUIDED_MODE = 4
 HEARTBEAT_HZ = 1.0
+# Wire contract for tracker setpoints (SYSTEM_OVERVIEW §4.3): body-frame
+# velocity + yaw-rate only, FORCE_SET clear.  Deliberately hardcoded here so
+# the simulator is an independent verifier of mavlink_out.py, which must not
+# regress to the pre-2026-12-audit mask 1599 (FORCE_SET set, velocity ignored).
+EXPECTED_TYPE_MASK = 1479
+MAV_FRAME_BODY_NED = 8
 
 
 def _heartbeat_loop(conn: socket.socket, armed: bool, mode: int, stop: threading.Event) -> None:
@@ -92,6 +103,16 @@ def handle_client(conn: socket.socket, addr, armed: bool, mode: int) -> None:
                 if msg is None:
                     continue
                 if msg.get_type() == "SET_POSITION_TARGET_LOCAL_NED":
+                    if (
+                        msg.type_mask != EXPECTED_TYPE_MASK
+                        or msg.coordinate_frame != MAV_FRAME_BODY_NED
+                    ):
+                        print(
+                            f"WARNING: contract violation (SYSTEM_OVERVIEW §4.3): "
+                            f"type_mask={msg.type_mask} (expected {EXPECTED_TYPE_MASK}), "
+                            f"frame={msg.coordinate_frame} (expected {MAV_FRAME_BODY_NED})",
+                            flush=True,
+                        )
                     yaw_deg = msg.yaw_rate * 180.0 / math.pi
                     fwd = msg.vx
                     elapsed = time.time() - t0
@@ -126,16 +147,21 @@ def main(argv=None) -> None:
         action="store_true",
         help="report the vehicle as disarmed (tests the safety gate)",
     )
+    parser.add_argument(
+        "--bind",
+        default="127.0.0.1",
+        help="interface to listen on (use 0.0.0.0 to accept a tracker on another machine)",
+    )
     args = parser.parse_args(argv)
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", args.port))
+    srv.bind((args.bind, args.port))
     srv.listen(1)
 
     print("=== MAVLink drone simulator (TCP) ===")
     print(
-        f"Waiting for tracker on TCP port {args.port} "
+        f"Waiting for tracker on TCP port {args.port} at {args.bind} "
         f"(armed={not args.disarmed}, mode={args.mode}) ...",
         flush=True,
     )

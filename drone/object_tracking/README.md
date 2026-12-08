@@ -310,8 +310,9 @@ holds altitude.
 | Target lost / guard lost / reset / pause / browse | immediate `vx=vy=vz=0`, `yaw_rate=0` |
 | Ctrl-C, `SIGTERM` (systemd stop), end of stream | final zero-velocity setpoint, then the port is closed |
 
-Going from a non-zero setpoint to zero **bypasses** the 10 Hz rate limit, so a
-stop is never dropped. `tools/mavlink_sim.py` prints `← hover` when it receives
+Going from a non-zero setpoint to zero **bypasses** the 10 Hz rate limit, so
+the non-zero → zero transition is never dropped (further zero refreshes flow
+at ≤ 10 Hz). `tools/mavlink_sim.py` prints `← hover` when it receives
 that command, which makes the failsafe easy to demonstrate.
 
 Full message/type-mask documentation and link-loss behaviour:
@@ -327,14 +328,18 @@ Offline (no camera, no FC):
 python tools/selftest.py
 # RESULT: PASS
 
-python -m pytest -q            # 13 unit tests
+python -m pytest -q            # 13 unit + 13 integration tests
 ruff check . && ruff format --check .
 ```
 
 The pytest suite covers guidance output (centered / off-center / out-of-range
 boxes), the target-lost zero-velocity failsafe, the MAVLink type-mask and
 armed/GUIDED/heartbeat gates, and the Kalman/identity-guard edge cases — all
-without hardware.
+without hardware. The `integration`-marked tests additionally start
+`tools/mavlink_sim.py` on a localhost TCP port and verify the safety gates,
+the immediate-stop rate-limit bypass, the final hover command on
+SIGINT/SIGTERM, and the yaw/forward signs and clamps on the wire
+(~26 s; skip with `pytest -m "not integration"`).
 
 MAVLink without a flight controller (TCP simulator):
 
@@ -348,7 +353,10 @@ python run.py --source /tmp/opencode/synthetic.mp4 --headless \
 
 The simulator prints every accepted setpoint at 10 Hz and marks zero-velocity
 commands with `← hover`. Add `--disarmed` to the simulator to confirm that the
-safety gate blocks transmission.
+safety gate blocks transmission. It also validates every setpoint against the
+SYSTEM_OVERVIEW §4.3 wire contract (`type_mask` 1479, `MAV_FRAME_BODY_NED`)
+and prints a `WARNING` on violation. It listens on 127.0.0.1 by default; pass
+`--bind 0.0.0.0` to accept a tracker running on another machine.
 
 Synthetic video smoke test:
 

@@ -20,3 +20,6 @@ ignore = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "integration: end-to-end tests against tools/mavlink_sim.py over localhost TCP (slower)",
+]
