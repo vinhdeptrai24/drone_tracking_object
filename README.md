@@ -27,11 +27,15 @@ the companion computer only produces body-frame velocity / yaw-rate setpoints.
 # FC artifacts: APJ integrity, vector table, rollback image
 python3 drone/fc-backup/tools/verify_artifacts.py        # RESULT: PASS
 
-# Companion app: unit tests, lint, formatter
+# Companion app: unit tests, integration tests, lint, formatter
 cd drone/object_tracking
-.venv/bin/python -m pytest -q                            # 13 passed
+.venv/bin/python -m pytest -q                            # 26 passed (13 unit + 13 integration)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/python tools/selftest.py                       # RESULT: PASS
+
+# The integration tests drive tools/mavlink_sim.py over localhost TCP
+# (~26 s, no hardware): safety gates, immediate-stop bypass, shutdown
+# failsafe, setpoint signs and clamps — verified on the wire.
 
 # MAVLink end-to-end without a flight controller
 .venv/bin/python tools/mavlink_sim.py                    # terminal 1
@@ -44,8 +48,9 @@ cd drone/object_tracking
 The companion computer never arms the vehicle and never changes flight mode.
 Setpoints are only transmitted when `--enable-control` is passed, the vehicle is
 armed, in GUIDED, and heartbeating. When the target is lost, the operator
-resets, or the process stops, the tracker immediately commands zero velocity
-(bypassing the send-rate limit). The flight controller keeps `FS_GCS_ENABLE = 0`,
+resets, or the process stops, the tracker immediately commands zero velocity;
+the first stop after non-zero motion bypasses the send-rate limit. The flight
+controller keeps `FS_GCS_ENABLE = 0`,
 so link loss is **not** a dedicated failsafe: the pilot must be ready to flip
 CH6 back to Stabilize/Loiter. Always bench-test with the props off.
 

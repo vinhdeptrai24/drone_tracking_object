@@ -29,11 +29,12 @@ tracker_app/
   recorder.py               Per-frame CSV + annotated MP4
 tests/
   test_tracker_suite.py     pytest: guidance, failsafe, MAVLink, Kalman, guard
+  test_mavlink_sim_integration.py  e2e: safety gates + wire contract vs mavlink_sim.py
 tools/
   selftest.py               Offline tracker/guidance self-test
   preflight.py              READY/NOT READY check before arming
   switch_check.py           Verify CH6 -> flight-mode mapping
-  mavlink_sim.py            TCP MAVLink simulator (no FC needed)
+  mavlink_sim.py            TCP MAVLink simulator (no FC needed, validates §4.3 contract)
   diag_log.py               Download and analyse ArduPilot dataflash logs
   make_test_video.py        Synthetic moving-target clip
 deploy/
