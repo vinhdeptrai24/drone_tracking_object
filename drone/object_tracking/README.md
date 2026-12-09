@@ -37,7 +37,8 @@ tools/
   mavlink_sim.py            TCP MAVLink simulator (no FC needed, validates §4.3 contract)
   diag_log.py               Download and analyse ArduPilot dataflash logs
   make_test_video.py        Synthetic moving-target clip (optional frame count)
-  flash_sd.sh               Provision the Pi SD card (OS image + config + repo)
+  flash_sd.sh               Provision the Pi SD card (Linux: OS image + config + repo)
+  flash_sd.bat/.ps1         Same from Windows (bat entry point + PowerShell helper)
 deploy/
   drone-tracker.service     Versioned systemd unit for headless operation
 runs/                       Historical logs (see runs/README.md)

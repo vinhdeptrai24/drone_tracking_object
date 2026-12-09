@@ -33,6 +33,31 @@ first boot: `ssh pi@dronepi.local` (password `raspberry` — change it), then
 follow `~/drone/FIRST_BOOT.md`. With this path, §1 below is already done
 (the module is on the card) and §2 can be pasted as-is.
 
+### Windows
+
+`tools\flash_sd.bat` is the Windows equivalent. Run it from an elevated
+Command Prompt (`cd` to the module root first). It lists removable USB/SD
+disks, downloads and sha256-verifies the same image (or takes `--image`),
+writes it with PowerShell, then stages this repo as a tarball on the FAT32
+boot partition. On first boot a generated `firstrun.sh` creates the user,
+enables SSH, unpacks the payload into `/home/<user>/drone`, copies
+`FIRST_BOOT.md` there and reboots — Windows cannot write the ext4 root
+partition directly, so the unpack is deferred to the Pi.
+
+```bat
+tools\flash_sd.bat                                  :: list disks, then ask
+tools\flash_sd.bat --disk 3 --laptop-ip 192.168.1.23 --yes
+tools\flash_sd.bat --disk 3 --image %USERPROFILE%\Downloads\raspios-trixie-arm64-lite.img.xz
+```
+
+Safety is the same: system/boot disks and non-USB/SD buses are refused, the
+card must be 4-64 GiB, and the disk number must be typed to confirm. Needs
+Windows 10 1803+ (`curl.exe`, `tar.exe`, PowerShell) and an `.xz`
+decompressor for the downloaded image — `xz.exe`, 7-Zip, or Python. With no
+decompressor, pass a pre-decompressed `.img` via `--image`. Allow ~3 GB free
+in `%TEMP%` for the decompressed image. `tools\flash_sd.ps1` is the helper
+the batch calls — keep the two files together.
+
 ---
 
 ## 1. Copy the module to the Pi
