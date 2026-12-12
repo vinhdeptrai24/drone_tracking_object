@@ -7,8 +7,10 @@ Covers:
    rate-limit bypass on stop, and shutdown stop transmission).
 3. Mocked MAVLink heartbeat caching, timeout expiration, GCS/self filtering,
    type_mask accuracy, and SET_POSITION_TARGET_LOCAL_NED transmission.
-4. KalmanBoxTracker velocity estimation and occlusion prediction, plus
-   IdentityGuard Hungarian matching and division-by-zero safety.
+4. KalmanBoxTracker velocity estimation (including the measured frame
+   interval) and occlusion prediction, plus IdentityGuard Hungarian matching
+   and division-by-zero safety.
+5. run.py exit code when a live camera stops vs. when a video file ends.
 """
 
 from __future__ import annotations
@@ -337,3 +339,67 @@ class TestKalmanAndIdentityGuard:
         guard.register(dummy_frame, (100, 100, 60, 120))
         res = guard.verify(dummy_frame, (100, 100, 60, 120), [(200, 200, 0, 0)])
         assert res.status in (GuardStatus.UNCERTAIN, GuardStatus.CONFIRMED)
+
+    def test_kalman_velocity_uses_measured_frame_interval(self) -> None:
+        """On a Pi the loop runs at ~5 FPS, not the camera's nominal 30 FPS.
+
+        A target moving 40 px per frame at dt = 0.2 s moves at 200 px/s.  The
+        filter is created with dt = 1/30 like run.py, so set_dt() must rescale
+        the model; with the fixed 1/30 s it would report ~1200 px/s.
+        """
+        kf = KalmanBoxTracker((100, 200, 50, 100), dt=1.0 / 30.0)
+        for step in range(1, 21):
+            kf.set_dt(0.2)
+            kf.update((100 + step * 40, 200, 50, 100))
+        vx, vy = kf.velocity
+        assert vx == pytest.approx(200.0, rel=0.05)
+        assert abs(vy) < 1e-3
+
+
+# ──────────────────────────────────────────────── 5. run.py exit code ───────
+class _FakeSource:
+    """Stand-in for VideoSource: a few frames, then the source stops."""
+
+    def __init__(self, live: bool, frames: int = 5) -> None:
+        self.is_live = live
+        self._left = frames
+        self._frame = np.full((FRAME_H, FRAME_W, 3), 90, dtype=np.uint8)
+        self._frame[150:310, 200:280] = (40, 40, 200)
+
+    def open(self) -> _FakeSource:
+        return self
+
+    def read(self):
+        if self._left <= 0:
+            return False, None
+        self._left -= 1
+        return True, self._frame.copy()
+
+    def release(self) -> None:
+        pass
+
+
+class TestRunpyExitCode:
+    """A live camera that stops delivering frames must exit non-zero so that
+    systemd's Restart=on-failure restarts the service; a video file that ends
+    is a normal exit."""
+
+    @pytest.mark.parametrize(("live", "expected"), [(True, 1), (False, 0)])
+    def test_source_loss_exit_code(self, monkeypatch, live: bool, expected: int) -> None:
+        import run
+
+        monkeypatch.setattr(run, "VideoSource", lambda *a, **k: _FakeSource(live))
+        rc = run.main(
+            [
+                "--source",
+                "0",
+                "--headless",
+                "--tracker",
+                "kcf",
+                "--roi",
+                "200,150,80,160",
+                "--max-seconds",
+                "10",
+            ]
+        )
+        assert rc == expected

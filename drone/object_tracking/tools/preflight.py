@@ -52,8 +52,8 @@ GPS_FIX = {0: "NO_GPS", 1: "NO_FIX", 2: "2D", 3: "3D", 4: "DGPS", 5: "RTK_FLOAT"
 
 # EKF_STATUS_FLAGS
 EKF_ATTITUDE = 1 << 0
-EKF_HORIZ_POS_ABS = 1 << 3
-EKF_VERT_POS_ABS = 1 << 4
+EKF_HORIZ_POS_ABS = 1 << 4  # EKF_POS_HORIZ_ABS = 16 (1 << 3 is EKF_POS_HORIZ_REL)
+EKF_VERT_POS_ABS = 1 << 5  # EKF_POS_VERT_ABS = 32
 
 
 def main(argv=None) -> int:

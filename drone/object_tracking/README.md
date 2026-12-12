@@ -287,7 +287,7 @@ Latency/quality notes:
 | `--deadband` | 0.06 | Ignore errors below 6 % |
 | `--max-yaw-rate` | 30 | deg/s hard limit |
 | `--forward-gain` | 0.8 | Forward speed per unit size error |
-| `--max-forward` | 0.6 | m/s hard limit |
+| `--max-forward` | 0.3 | m/s hard limit (kept low for the first flights) |
 | `--invert-yaw` | off | Flip yaw sign if camera/airframe requires it |
 
 Altitude is not controlled here: the Pi sends `vz = 0` and ArduCopter GUIDED

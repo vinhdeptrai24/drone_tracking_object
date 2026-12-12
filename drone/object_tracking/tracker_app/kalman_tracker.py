@@ -80,6 +80,7 @@ class KalmanBoxTracker:
 
         # ── noise covariances ──────────────────────────────────────────────
         q = process_std**2
+        self._q = q
         self.Q = np.diag([q * dt**2, q * dt**2, q, q])  # process noise
         r = meas_std**2
         self.R = np.diag([r, r])  # measurement noise
@@ -97,6 +98,21 @@ class KalmanBoxTracker:
         self.frames_since_hit = 0  # frames since last measurement update
 
     # ---------------------------------------------------------------- public
+    def set_dt(self, dt: float) -> None:
+        """Use the measured interval (seconds) since the previous frame.
+
+        The loop on a Pi runs at 3-8 FPS, not at the camera's nominal 30 FPS,
+        so a fixed ``dt`` would mis-scale the px/s velocity estimate.
+        """
+        dt = min(max(float(dt), 1e-3), 1.0)
+        if dt == self.dt:
+            return
+        self.dt = dt
+        self.F[0, 2] = dt
+        self.F[1, 3] = dt
+        q = self._q
+        self.Q = np.diag([q * dt**2, q * dt**2, q, q])
+
     def predict(self) -> tuple[float, float]:
         """Advance state one frame; return predicted (cx, cy)."""
         self.x = self.F @ self.x

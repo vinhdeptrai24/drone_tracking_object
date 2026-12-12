@@ -21,7 +21,7 @@ Setpoint semantics (§4.3, §5.7)
     Body-frame yaw-rate: target right of centre -> +yaw (clockwise), left
     -> -yaw, clamped to ±30 °/s.  Forward: small/far bbox -> approach
     (+forward), large/near bbox -> back off (-forward), clamped to
-    ±0.6 m/s.  Values must survive the deg/s -> rad/s encode in
+    ±0.3 m/s.  Values must survive the deg/s -> rad/s encode in
     ``mavlink_out`` and the simulator's rad/s -> deg/s decode.
 
 The heartbeat-timeout case freezes the simulator process with SIGSTOP: its
@@ -577,14 +577,14 @@ class TestSetpointSignsAndClamping:
                 sp = sim.next_setpoint(i, timeout=5.0)
                 assert sp.yaw == pytest.approx(want_yaw, abs=0.15), f"{label}: {sp}"
                 assert sp.fwd == pytest.approx(want_fwd, abs=0.02), f"{label}: {sp}"
-                # hard clamps (§5.7): ±30 deg/s, ±0.6 m/s
+                # hard clamps (§5.7): ±30 deg/s, ±0.3 m/s
                 assert abs(sp.yaw) <= 30.0
-                assert abs(sp.fwd) <= 0.6
+                assert abs(sp.fwd) <= 0.3
                 time.sleep(0.105)  # respect the 10 Hz rate limit between cases
 
-    def test_forward_clamp_at_0_6_mps_reaches_the_wire(self) -> None:
+    def test_forward_clamp_at_max_forward_reaches_the_wire(self) -> None:
         """Lock a very close reference at selection (desired 0.80), then the
-        target runs far away: forward must saturate at max_forward = 0.6 m/s."""
+        target runs far away: forward must saturate at max_forward = 0.3 m/s."""
         with SimHarness() as sim, open_link(sim.port, dry_run=False, send_hz=10.0) as link:
             wait_for_state(link, mode=GUIDED_MODE, armed=True)
             frame = np.zeros((FRAME_H, FRAME_W, 3), dtype=np.uint8)
@@ -598,12 +598,12 @@ class TestSetpointSignsAndClamping:
                 err = guidance.error((300, 234, 40, 12), frame)
             cmd = guidance.command(err, tracking=True)
             # unclamped P output would be 0.8 * 0.775 = 0.62 m/s
-            assert cmd.forward == pytest.approx(0.6), "must saturate at max_forward"
+            assert cmd.forward == pytest.approx(0.3), "must saturate at max_forward"
             assert cmd.yaw_rate == pytest.approx(0.0)
 
             assert link.send(yaw_rate=cmd.yaw_rate, forward=cmd.forward).sent
             sp = sim.next_setpoint(0, timeout=5.0)
-            assert sp.fwd == pytest.approx(0.60, abs=0.02), sp
+            assert sp.fwd == pytest.approx(0.30, abs=0.02), sp
             assert abs(sp.yaw) < 1.0
 
     def test_sim_flags_contract_violating_setpoints(self) -> None:

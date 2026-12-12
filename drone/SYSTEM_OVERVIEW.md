@@ -287,9 +287,10 @@ Stabilize or Loiter.
 
 | Event | Companion action |
 |---|---|
-| Tracker misses but the Kalman filter is still predicting | predicted setpoint for at most `--kalman-occlusion` frames (default 5, ≈0.2 s) |
+| Tracker misses but the Kalman filter is still predicting | predicted setpoint for at most `--kalman-occlusion` frames (default 5: ≈0.2 s at 30 FPS, ≈1 s at 5 FPS) |
 | `TrackState.LOST`, identity guard `LOST`, manual reset, pause, browse mode | **immediate** `vx=vy=vz=0`, `yaw_rate=0` setpoint |
 | Process exit (`SIGINT`/`SIGTERM`, end of stream, ctrl-c) | final zero-velocity setpoint, then the MAVLink port is closed |
+| Live camera stops delivering frames | same shutdown as above, but `run.py` exits with code 1 so systemd's `Restart=on-failure` restarts the service (a video file that ends exits 0) |
 | Setpoint goes from non-zero to zero | the 10 Hz rate limit is bypassed so the stop is not dropped |
 
 The zero-velocity command is sent at 10 Hz for as long as the vehicle is
@@ -348,7 +349,7 @@ sequenceDiagram
 6. **Smooth / predict** — the Kalman filter smooths the centroid and predicts
    through brief occlusion (up to 5 frames by default).
 7. **Guidance** — normalized pixel error → yaw rate (P, ±30 °/s limit,
-   6 % dead-band); apparent bbox height → forward speed (P, ±0.6 m/s) to hold
+   6 % dead-band); apparent bbox height → forward speed (P, ±0.3 m/s) to hold
    the target at 30 % of frame height. Altitude is not controlled by the Pi.
 8. **Transmit** — `SET_POSITION_TARGET_LOCAL_NED` at ≤10 Hz, body frame,
    velocity + yaw-rate only, gated by armed + GUIDED.
@@ -464,7 +465,7 @@ Paths in this table are relative to `drone/`.
   gates (dry-run, disarmed, non-GUIDED, heartbeat timeout), the ~10 Hz rate
   limit, the §4.5.1 immediate-stop bypass on target loss / operator reset, the
   final zero-velocity setpoint on `run.py` SIGINT/SIGTERM, the §4.3/§5.7
-  yaw/forward signs and hard clamps (±30 °/s, ±0.6 m/s), and that the
+  yaw/forward signs and hard clamps (±30 °/s, ±0.3 m/s), and that the
   simulator's §4.3 contract validation stays silent for well-formed traffic.
 - `ruff check` and `ruff format --check` are clean.
 - All Python files compile.
@@ -510,11 +511,10 @@ Paths in this table are relative to `drone/`.
   only (no integral term).
 - Distance is inferred from bbox height, so a crouching or partially occluded
   target changes the commanded forward speed.
-- With the default `desired_height_frac=0.30` the forward command is bounded
-  by 0.8 × 0.70 = **0.56 m/s**, so the ±0.6 m/s clamp never binds; the clamp
-  is only reachable when the operator locks a very close selection-time
-  reference (desired ≥ 0.75, `set_target_reference` clamps to [0.10, 0.80])
-  while the target appears very far away (bbox height < 5 % of the frame).
+- With the default `desired_height_frac=0.30` the unclamped forward command
+  can reach 0.8 × 0.70 = 0.56 m/s, so the ±0.3 m/s clamp (lowered from
+  0.6 m/s for the first flights) binds whenever the size error exceeds 0.375:
+  a distant target is approached at no more than 0.3 m/s.
 - Video is best-effort UDP: frames are dropped when the encoder falls behind
   (a two-slot queue keeps latency bounded) and there is no RTP retransmission.
   A receiver must tolerate loss; keyframes repeat every second.

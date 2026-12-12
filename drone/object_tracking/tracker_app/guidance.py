@@ -36,7 +36,7 @@ class GuidanceConfig:
     yaw_gain: float = 45.0  # deg/s of yaw per unit normalised error
     max_yaw_rate: float = 30.0  # deg/s, hard limit
     forward_gain: float = 0.8  # m/s per unit size error
-    max_forward: float = 0.6  # m/s, hard limit
+    max_forward: float = 0.3  # m/s, hard limit (conservative for the first flights)
     desired_height_frac: float = 0.30  # target bbox height / frame height
     invert_yaw: bool = False  # flip if your camera/airframe needs it
     size_ema_alpha: float = 0.15  # EMA smoothing for size_frac (lower = smoother)

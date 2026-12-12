@@ -193,7 +193,7 @@ def parse_args(argv=None):
     g.add_argument("--yaw-gain", type=float, default=45.0)
     g.add_argument("--max-yaw-rate", type=float, default=30.0)
     g.add_argument("--forward-gain", type=float, default=0.8)
-    g.add_argument("--max-forward", type=float, default=0.6)
+    g.add_argument("--max-forward", type=float, default=0.3)
     g.add_argument("--desired-size", type=float, default=0.30)
     g.add_argument("--invert-yaw", action="store_true")
 
@@ -445,6 +445,7 @@ def main(argv=None) -> int:
     streamer = None
     gui_ok = False
     stats = Stats()
+    exit_code = 0
 
     try:
         try:
@@ -609,7 +610,14 @@ def main(argv=None) -> int:
             if frame_idx > 0:
                 ok, frame = source.read()
                 if not ok or frame is None:
-                    logger.info("end of stream")
+                    if source.is_live:
+                        # A live camera stopped delivering frames (unplugged,
+                        # USB reset).  Exit non-zero so that systemd's
+                        # Restart=on-failure restarts the service.
+                        logger.error("camera stopped delivering frames — exiting with code 1")
+                        exit_code = 1
+                    else:
+                        logger.info("end of stream")
                     break
             frame_idx += 1
             small = frame if scale == 1.0 else cv2.resize(frame, None, fx=scale, fy=scale)
@@ -813,6 +821,7 @@ def main(argv=None) -> int:
             # ── Kalman filter: smooth box, predict during brief occlusion ──
             guidance_box = box if (state is TrackState.TRACKING and tracker.misses == 0) else None
             if kf is not None and not args.no_kalman:
+                kf.set_dt(dt)  # measured frame interval, not 1 / --fps
                 if state is TrackState.TRACKING and box is not None and tracker.misses == 0:
                     last_wh = (box[2], box[3])
                     kf.update(box)
@@ -1009,7 +1018,7 @@ def main(argv=None) -> int:
             streamer.stop()
         if gui_ok:
             cv2.destroyAllWindows()
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":
