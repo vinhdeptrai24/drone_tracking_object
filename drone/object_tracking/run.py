@@ -821,7 +821,11 @@ def main(argv=None) -> int:
             # ── Kalman filter: smooth box, predict during brief occlusion ──
             guidance_box = box if (state is TrackState.TRACKING and tracker.misses == 0) else None
             if kf is not None and not args.no_kalman:
-                kf.set_dt(dt)  # measured frame interval, not 1 / --fps
+                if source.is_live:
+                    # Live camera: the real interval between frames (3-8 FPS on
+                    # the Pi, not the nominal --fps).  A video file is read
+                    # faster than real time, so its frames keep dt = 1 / --fps.
+                    kf.set_dt(dt)
                 if state is TrackState.TRACKING and box is not None and tracker.misses == 0:
                     last_wh = (box[2], box[3])
                     kf.update(box)
