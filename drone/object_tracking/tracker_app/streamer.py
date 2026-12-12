@@ -361,6 +361,10 @@ class VideoStreamer:
             self._start_http()
         if self.udp_port:
             self._start_video()
+        elif self.http_port:
+            self._mjpeg_active = True
+            self._set_video_status("mjpeg-fallback")
+            logger.info("video: UDP disabled — MJPEG over HTTP only")
 
     def push(self, frame) -> None:
         """Queue an annotated BGR frame for encoding.  Never blocks.
