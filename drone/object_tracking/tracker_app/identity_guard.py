@@ -213,6 +213,7 @@ class IdentityGuard:
         self._ref_wh: tuple[int, int] = (80, 180)
         self._last_good_box: BBox | None = None
         self._uncertain_count: int = 0
+        self._weight: int = 1  # frames the current check stands for
         self._occlusion_count: int = 0
         self._frame_counter: int = 0
         self._occlusion_active: bool = False
@@ -243,6 +244,7 @@ class IdentityGuard:
         frame,
         csrt_box: BBox,
         detections: list[BBox],
+        weight: int = 1,
     ) -> GuardResult:
         """
         Call every frame with the current CSRT box and latest YOLO detections.
@@ -253,7 +255,14 @@ class IdentityGuard:
 
         Returns a GuardResult.  When status is CORRECTED, re-initialise the
         CSRT tracker with ``result.box``.  When status is LOST, go to browse.
+
+        ``frame``, ``csrt_box`` and ``detections`` must all belong to the same
+        camera frame.  ``weight`` is the number of frames this check stands
+        for: a caller that checks each new YOLO result once (every few frames)
+        passes the frames since its previous check, so the patience and
+        occlusion counters stay counted in frames.
         """
+        self._weight = max(1, int(weight))
         if self._ref_hist is None:
             return GuardResult(GuardStatus.CONFIRMED, None, 1.0, "not registered")
 
@@ -271,7 +280,7 @@ class IdentityGuard:
         )
         if crossing:
             self._occlusion_active = True
-            self._occlusion_count += 1
+            self._occlusion_count += self._weight
             if self._occlusion_count >= self.occlusion_patience:
                 # Crossed for too long — give up only on the occlusion counter
                 self._occlusion_count = 0
@@ -291,7 +300,7 @@ class IdentityGuard:
             self._occlusion_count = 0
             self._post_occ_counter = self.post_occlusion_frames
         if self._post_occ_counter > 0:
-            self._post_occ_counter -= 1
+            self._post_occ_counter = max(0, self._post_occ_counter - self._weight)
 
         # ── Hungarian assignment ───────────────────────────────────────────
         # Single track (csrt_box) vs N detections.
@@ -315,6 +324,8 @@ class IdentityGuard:
         if iou_val >= self.iou_thresh and appear_val >= self.appear_thresh:
             self._last_good_box = assigned_det
             self._uncertain_count = 0
+            # follow the size as the person comes closer or walks away
+            self._ref_wh = (max(1, assigned_det[2]), max(1, assigned_det[3]))
             # Slowly update reference as lighting/pose changes
             new_hist = _color_hist(frame, assigned_det)
             blended = (1 - self.hist_lr) * self._ref_hist + self.hist_lr * new_hist
@@ -412,7 +423,7 @@ class IdentityGuard:
 
     # --------------------------------------------------------------- private
     def _uncertain(self, note: str) -> GuardResult:
-        self._uncertain_count += 1
+        self._uncertain_count += self._weight
         if self._uncertain_count >= self.patience:
             self.reset()
             return GuardResult(GuardStatus.LOST, None, 0.0, f"patience exceeded — {note}")

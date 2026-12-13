@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 import signal
 import sys
@@ -112,6 +113,13 @@ def _norm_to_pixel(xn: float, yn: float, frame) -> tuple[int, int]:
     """Convert normalised [0,1] streamer click to pixel coordinates."""
     h, w = frame.shape[:2]
     return int(xn * w), int(yn * h)
+
+
+def _near(box, detections, reach: float = 1.5) -> list:
+    """Detections whose centre is within reach x the larger side of *box*."""
+    x, y, w, h = box
+    cx, cy, r = x + w / 2, y + h / 2, reach * max(w, h)
+    return [d for d in detections if math.hypot(d[0] + d[2] / 2 - cx, d[1] + d[3] / 2 - cy) <= r]
 
 
 def _best_yolo_box(tracker_box, yolo_dets, min_iou: float = 0.2):
@@ -208,7 +216,8 @@ def parse_args(argv=None):
         "--guard-check-every",
         type=int,
         default=2,
-        help="verify identity every N frames (default 2)",
+        help="the guard checks every new YOLO result; patience = --guard-patience x N "
+        "frames (default 2 -> 20 frames)",
     )
     guard.add_argument(
         "--guard-iou-thresh",
@@ -223,7 +232,10 @@ def parse_args(argv=None):
         help="min appearance similarity to confirm target (default 0.45)",
     )
     guard.add_argument(
-        "--guard-patience", type=int, default=10, help="uncertain checks before LOST (default 10)"
+        "--guard-patience",
+        type=int,
+        default=10,
+        help="uncertain time before LOST, in units of --guard-check-every frames (default 10)",
     )
 
     out = p.add_argument_group("output")
@@ -519,19 +531,23 @@ def main(argv=None) -> int:
             if detector is None:
                 logger.warning("warning: --identity-guard needs --detector yolo; guard disabled")
             else:
+                # The guard checks each new YOLO result once, in the frame YOLO
+                # looked at (see the tracking loop), so its counters are in frames.
+                frames_per_unit = max(1, args.guard_check_every)
                 guard = IdentityGuard(
-                    check_every=args.guard_check_every,
+                    check_every=1,
                     iou_thresh=args.guard_iou_thresh,
                     appear_thresh=args.guard_appear_thresh,
-                    patience=args.guard_patience,
+                    patience=args.guard_patience * frames_per_unit,
+                    occlusion_patience=20 * frames_per_unit,
+                    post_occlusion_frames=6 * frames_per_unit,
                 )
                 logger.info(
-                    "identity guard: ON  (check_every=%d iou=%s appear=%s "
-                    "patience=%d correction=0.55 margin=0.08)",
-                    args.guard_check_every,
+                    "identity guard: ON  (every YOLO result, iou=%s appear=%s "
+                    "patience=%d frames correction=0.55 margin=0.08)",
                     args.guard_iou_thresh,
                     args.guard_appear_thresh,
-                    args.guard_patience,
+                    guard.patience,
                 )
 
         # ── video stream + HTTP control (optional) ─────────────────────────────
@@ -600,6 +616,14 @@ def main(argv=None) -> int:
 
         # cached detections for browse mode (avoid running YOLO every single frame)
         cached_detections: list = []
+        # tracker box per frame id, tagged with the tracker generation: YOLO
+        # results arrive a few frames late and are checked against the box the
+        # tracker had in the frame YOLO looked at
+        track_hist: dict[int, tuple[int, tuple]] = {}
+        # while the tracker reports misses, look for the target with YOLO at
+        # these miss counts (before --lost-after turns the track LOST)
+        reseed_at = {3, max(4, args.lost_after - 2)}
+        last_guard: tuple[int, int] | None = None  # (generation, frame id) last checked
 
         gui_ok = not args.headless
         WIN = "tracker"
@@ -666,7 +690,7 @@ def main(argv=None) -> int:
 
                 # Honour --detect-every in browse mode
                 if frame_idx % detect_every == 0 or not cached_detections:
-                    cached_detections = detector.submit(frame)
+                    cached_detections = detector.submit(frame, frame_idx)
                 else:
                     cached_detections = detector.latest()
 
@@ -766,30 +790,63 @@ def main(argv=None) -> int:
             # ── TRACKING MODE ──────────────────────────────────────────────
             # Keep YOLO detections fresh (async, non-blocking, respecting --detect-every)
             if detector is not None and frame_idx % detect_every == 0:
-                detector.submit(frame)
+                detector.submit(frame, frame_idx)
 
             state, box = tracker.update(small)
             if box is not None and scale != 1.0:
                 box = _scale_box(box, 1.0 / scale)
+            gen = getattr(tracker, "generation", 0)
+            if state is TrackState.TRACKING and box is not None:
+                track_hist[frame_idx] = (gen, box)
+                if len(track_hist) > 120:
+                    for old in [k for k in track_hist if k < frame_idx - 60]:
+                        del track_hist[old]
 
             # ── identity guard check ───────────────────────────────────────
+            # A YOLO result is a few frames old when it arrives.  Compare it with
+            # the tracker box of the frame YOLO looked at, in that frame: against
+            # the current box, a person who moves fast looks like a drift and
+            # the guard used to "correct" the tracker back to where they had been.
             guard_note = ""
             if guard is not None and box is not None and state is TrackState.TRACKING:
-                latest_dets = detector.latest() if detector else []
-                gresult = guard.verify(frame, box, latest_dets)
-                guard_note = gresult.status.value
+                dets, det_id, det_frame = detector.latest_result()
+                past = track_hist.get(det_id) if det_id is not None else None
+                if past is not None and past[0] == gen and last_guard != (gen, det_id):
+                    if last_guard is not None and last_guard[0] == gen and det_id > last_guard[1]:
+                        weight = det_id - last_guard[1]
+                    else:
+                        weight = detect_every
+                    last_guard = (gen, det_id)
+                    gresult = guard.verify(det_frame, past[1], dets, weight=weight)
+                    guard_note = gresult.status.value
+                else:
+                    gresult = None
 
-                if gresult.status is GuardStatus.CORRECTED and gresult.box is not None:
-                    # CSRT was on wrong person — re-init on the real target
-                    logger.info("[guard] %s", gresult.note)
-                    tracker.init(small, _scale_box(gresult.box, scale))
-                    box = gresult.box
-                    state = TrackState.TRACKING
-                    if kf is not None and not args.no_kalman:
-                        kf.reset(box)
-                        last_wh = (box[2], box[3])
+                if (
+                    gresult is not None
+                    and gresult.status is GuardStatus.CORRECTED
+                    and gresult.box is not None
+                ):
+                    # The tracker was on the wrong person in that frame.  Find the
+                    # target in *this* frame before re-initialising the tracker.
+                    new_box = gresult.box
+                    if det_id != frame_idx:
+                        new_box = guard.best_match(frame, detector.detect_now(frame))
+                    if new_box is None:
+                        guard_note = "UNCERTAIN"
+                        logger.info(
+                            "[guard] %s, but not confirmed in the current frame", gresult.note
+                        )
+                    else:
+                        logger.info("[guard] %s", gresult.note)
+                        tracker.init(small, _scale_box(new_box, scale))
+                        box = new_box
+                        state = TrackState.TRACKING
+                        if kf is not None and not args.no_kalman:
+                            kf.reset(box)
+                            last_wh = (box[2], box[3])
 
-                elif gresult.status is GuardStatus.LOST:
+                elif gresult is not None and gresult.status is GuardStatus.LOST:
                     # gave up after too many uncertain frames — command immediate hover!
                     logger.info("[guard] %s", gresult.note)
                     logger.info("target lost — hovering, select a target again")
@@ -805,6 +862,30 @@ def main(argv=None) -> int:
                         cached_detections = []
                     continue
 
+            # ── tracker failing: find the same person with YOLO ─────────────
+            # KCF/CSRT report misses when the person moves fast or turns; after
+            # --lost-after misses the target is LOST.  Before that, run YOLO on
+            # this frame and re-seed the tracker on the person who matches the
+            # target's colours, near where the tracker last had them.
+            if (
+                guard is not None
+                and state is TrackState.TRACKING
+                and box is not None
+                and tracker.misses in reseed_at
+            ):
+                found = guard.best_match(frame, _near(box, detector.detect_now(frame)))
+                if found is not None:
+                    logger.info(
+                        "[guard] tracker missed %d frames, re-seeded on the same person at %s",
+                        tracker.misses,
+                        found,
+                    )
+                    tracker.init(small, _scale_box(found, scale))
+                    box = found
+                    if kf is not None and not args.no_kalman:
+                        kf.reset(box)
+                        last_wh = (box[2], box[3])
+
             # ── target lost ───────────────────────────────────────────────
             # Manual selection (default): hover and wait for the operator to
             # select again — never switch to another person on our own.
@@ -819,7 +900,7 @@ def main(argv=None) -> int:
                 stats.note_lost()
                 found = None
                 if args.auto_acquire:
-                    boxes = detector.submit(frame)
+                    boxes = detector.detect_now(frame)
                     if guard is not None:
                         found = guard.best_match(frame, boxes)
                     if found is not None:
@@ -884,10 +965,15 @@ def main(argv=None) -> int:
                 elif guard_note == "CORRECTED":
                     colour = (255, 0, 255)  # magenta = just corrected
 
-                # Prefer YOLO box for display (tighter); fall back to tracker box
+                # Draw where the tracker sees the target now; the Kalman box
+                # (used for control) is the faint one.  A YOLO box is tighter but
+                # usually a few frames old, so it is used only if from this frame.
                 display_box = guidance_box
+                if state is TrackState.TRACKING and box is not None and tracker.misses == 0:
+                    display_box = box
                 if detector is not None and state is TrackState.TRACKING:
-                    yolo_match = _best_yolo_box(guidance_box, detector.latest())
+                    dets, det_id, _ = detector.latest_result()
+                    yolo_match = _best_yolo_box(display_box, dets) if det_id == frame_idx else None
                     if yolo_match is not None:
                         display_box = yolo_match
 

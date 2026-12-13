@@ -86,10 +86,14 @@ class ObjectTracker:
         self._bbox: BBox | None = None
         self._misses = 0
         self.state = TrackState.IDLE
+        # bumped on every init(): lets callers tell boxes of the current track
+        # from boxes recorded before a re-initialisation
+        self.generation = 0
 
     # ------------------------------------------------------------------ api
     def init(self, frame, bbox: BBox) -> None:
         self._tracker = _make_tracker(self.kind)
+        self.generation += 1
         self._bbox = clamp_bbox(bbox, frame.shape[1], frame.shape[0])
         self._tracker.init(frame, self._bbox)
         self._misses = 0
@@ -209,8 +213,13 @@ class AsyncDetector:
         self._det = detector
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._pending: object | None = None  # frame waiting to be processed
+        self._pending: tuple | None = None  # (frame, frame_id) waiting to be processed
         self._result: list[BBox] = []
+        # id of the frame the result was computed on, and that frame: by the time
+        # a result is read the camera has moved on by a few frames
+        self._result_id: int | None = None
+        self._result_frame = None
+        self._infer_lock = threading.Lock()  # the YOLO model is not safe to call concurrently
         self._running = False
         self._thread: threading.Thread | None = None
 
@@ -226,10 +235,10 @@ class AsyncDetector:
         if self._thread:
             self._thread.join(timeout=2.0)
 
-    def submit(self, frame) -> list[BBox]:
+    def submit(self, frame, frame_id: int | None = None) -> list[BBox]:
         """Submit a new frame for detection; return the last completed result immediately."""
         with self._cond:
-            self._pending = frame.copy()
+            self._pending = (frame.copy(), frame_id)
             self._cond.notify_all()
             return list(self._result)
 
@@ -238,6 +247,16 @@ class AsyncDetector:
         with self._lock:
             return list(self._result)
 
+    def latest_result(self) -> tuple[list[BBox], int | None, object]:
+        """Last completed result, the id given to submit() for its frame, and that frame."""
+        with self._lock:
+            return list(self._result), self._result_id, self._result_frame
+
+    def detect_now(self, frame) -> list[BBox]:
+        """Run YOLO on *this* frame and wait for it (rare: corrections, re-acquire)."""
+        with self._infer_lock:
+            return self._det.detect(frame)
+
     def _worker(self) -> None:
         while True:
             with self._cond:
@@ -245,16 +264,19 @@ class AsyncDetector:
                     self._cond.wait()
                 if not self._running:
                     break
-                frame = self._pending
+                frame, frame_id = self._pending
                 self._pending = None
             # run YOLO outside the lock so submit() never waits for it
             try:
-                boxes = self._det.detect(frame)
+                with self._infer_lock:
+                    boxes = self._det.detect(frame)
             except Exception as exc:  # noqa: BLE001 - keep worker alive
                 logger.warning("async detector inference error: %s", exc)
                 continue
             with self._lock:
                 self._result = boxes
+                self._result_id = frame_id
+                self._result_frame = frame
 
 
 def bbox_center(bbox: BBox) -> tuple[float, float]:

@@ -344,9 +344,13 @@ sequenceDiagram
    needs `?token=` when `--web-token` is set), `--roi`, or `--auto-acquire`
    (largest detection; off by default).
 4. **Track** — CSRT (default) or KCF/MIL updates the box every frame.
-5. **Verify identity** — every 5 frames the identity guard compares the track
-   with YOLO detections using IoU + HSV appearance and the Hungarian
-   assignment. Outcomes: `CONFIRMED`, `CORRECTED`, `UNCERTAIN`, `LOST`.
+5. **Verify identity** — each new YOLO result is checked once by the identity
+   guard, against the tracker box *of the frame YOLO looked at* (YOLO results
+   arrive a few frames late; comparing them with the current box made a fast
+   person look like a drift). IoU + HSV appearance + Hungarian assignment.
+   Outcomes: `CONFIRMED`, `CORRECTED` (the target is then located again with
+   YOLO on the current frame before the tracker is re-initialised),
+   `UNCERTAIN`, `LOST` (after ~20 frames of uncertainty).
 6. **Smooth / predict** — the Kalman filter smooths the centroid and predicts
    through brief occlusion (up to 5 frames by default).
 7. **Guidance** — normalized pixel error → yaw rate (P, ±30 °/s limit,
@@ -386,7 +390,7 @@ flowchart TD
     H --> I{"--auto-acquire and<br/>a detection?"}
     I -- "yes" --> E
     I -- "no" --> C
-    G -- "yes" --> J["Identity guard<br/>every 5 frames"]
+    G -- "yes" --> J["Identity guard<br/>each new YOLO result"]
     J --> K["Kalman smoothing"]
     K --> L["P guidance:<br/>yaw-rate + forward"]
     L --> M["MAVLink setpoint<br/>&lt;= 10 Hz"]
@@ -401,7 +405,7 @@ flowchart TD
 | Camera | 30 fps requested (KCF on Pi 4 ≈ 25 fps measured in project docs) | `--fps`, README |
 | YOLOv8n inference | ~70 ms, asynchronous; results may be 1+ frames old | `objecttracker.py` docstring |
 | CSRT/KCF update | every frame | `run.py` |
-| Identity guard | every 5 frames | `--guard-check-every` |
+| Identity guard | each new YOLO result, against the tracker box of that frame; LOST after `--guard-patience` × `--guard-check-every` frames (20) | `run.py` |
 | Kalman | every frame | `run.py` |
 | MAVLink setpoints | ≤ 10 Hz | `send_hz=10.0` |
 | MAVLink heartbeat | 1 Hz | `mavlink_out.py` |

@@ -443,11 +443,18 @@ class _FakeAsync:
     def stop(self) -> None:
         pass
 
-    def submit(self, frame) -> list:
+    def submit(self, frame, frame_id=None) -> list:
+        self._id = frame_id
         return self._det.detect(frame)
 
     def latest(self) -> list:
         return self._det.detect(None)
+
+    def latest_result(self):
+        return self._det.detect(None), getattr(self, "_id", None), _TwoPeopleSource()._frame
+
+    def detect_now(self, frame) -> list:
+        return self._det.detect(frame)
 
 
 class _LosingTracker:
@@ -587,3 +594,199 @@ class TestTargetLossAndWebControl:
         with pytest.raises(RuntimeError):
             src.open()  # no such device here; only the classification matters
         assert src.is_live is True
+
+
+# ──────────────────────────────── 7. fast motion vs. late YOLO results ──────
+class _FastPersonClip:
+    """A person-like block swinging left/right at up to ~23 px per frame."""
+
+    W, H, BW, BH, PERIOD = 640, 480, 70, 160, 60
+
+    def __init__(self, frames: int = 150) -> None:
+        rng = np.random.default_rng(0)
+        bg = rng.integers(40, 200, (self.H // 16 + 1, self.W // 16 + 1, 3), dtype=np.uint8)
+        self.bg = bg.repeat(16, 0).repeat(16, 1)[: self.H, : self.W].copy()
+        self.n = frames
+        self.i = -1
+
+    def truth(self, i: int) -> tuple[int, int, int, int]:
+        cx = self.W / 2 + 220 * np.sin(2 * np.pi * i / self.PERIOD)
+        return (int(cx - self.BW / 2), 160, self.BW, self.BH)
+
+    def render(self, i: int):
+        f = self.bg.copy()
+        x, y, w, h = self.truth(i)
+        f[y : y + h, x : x + w] = (40, 40, 200)
+        f[y + 20 : y + 60, x + 15 : x + 55] = (180, 200, 230)
+        f[y + 90 : y + h, x : x + w : 10] = (20, 20, 120)
+        return f
+
+
+class TestFastMotionWithLateDetections:
+    def test_async_detector_reports_the_frame_it_looked_at(self) -> None:
+        import time
+
+        from tracker_app.objecttracker import AsyncDetector
+
+        class Det:
+            def detect(self, frame):
+                return [(int(frame[0, 0, 0]), 0, 10, 10)]
+
+        adet = AsyncDetector(Det())
+        adet.start()
+        try:
+            frame = np.full((20, 20, 3), 7, np.uint8)
+            adet.submit(frame, 41)
+            for _ in range(200):
+                boxes, fid, f = adet.latest_result()
+                if fid is not None:
+                    break
+                time.sleep(0.01)
+            assert fid == 41 and boxes == [(7, 0, 10, 10)] and int(f[0, 0, 0]) == 7
+            assert adet.detect_now(np.full((20, 20, 3), 9, np.uint8)) == [(9, 0, 10, 10)]
+        finally:
+            adet.stop()
+
+    def test_guard_patience_counts_frames_when_checks_are_sparse(self) -> None:
+        guard = IdentityGuard(check_every=1, patience=20)
+        frame = np.zeros((100, 100, 3), np.uint8)
+        guard.register(frame, (10, 10, 20, 40))
+        results = [guard.verify(frame, (10, 10, 20, 40), [], weight=5).status for _ in range(4)]
+        assert results[:3] == [GuardStatus.UNCERTAIN] * 3 and results[3] is GuardStatus.LOST
+
+    def test_fast_person_is_not_pulled_back_to_where_yolo_saw_them(
+        self, monkeypatch, caplog
+    ) -> None:
+        """YOLO results arrive 1-6 frames late (--detect-every 5).  The guard
+        used to compare them with the *current* tracker box, judged the
+        tracker to have drifted and re-initialised it on the old position:
+        25-41 false corrections and a lost target at ~23 px/frame."""
+        import logging
+
+        import run
+
+        clip = _FastPersonClip()
+
+        class Src:
+            is_live = False
+
+            def __init__(self, *a, **k) -> None:
+                pass
+
+            def open(self) -> None:
+                pass
+
+            def read(self):
+                clip.i += 1
+                if clip.i >= clip.n:
+                    return False, None
+                return True, clip.render(clip.i)
+
+            def release(self) -> None:
+                pass
+
+        class Yolo:
+            def __init__(self, *a, **k) -> None:
+                pass
+
+            def detect(self, frame):
+                return [clip.truth(clip.i)]
+
+            def largest(self, frame):
+                return clip.truth(clip.i)
+
+        class LateAsync:
+            """The result for a submitted frame shows up one frame later."""
+
+            def __init__(self, det) -> None:
+                self.queue: list = []
+                self.res: tuple = ([], None, None)
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def _tick(self) -> None:
+                while self.queue and self.queue[0][0] + 1 <= clip.i:
+                    fid, frame = self.queue.pop(0)
+                    self.res = ([clip.truth(fid)], fid, frame)
+
+            def submit(self, frame, frame_id=None) -> list:
+                self._tick()
+                self.queue.append((clip.i, frame.copy()))
+                return list(self.res[0])
+
+            def latest(self) -> list:
+                self._tick()
+                return list(self.res[0])
+
+            def latest_result(self) -> tuple:
+                self._tick()
+                return self.res
+
+            def detect_now(self, frame) -> list:
+                return [clip.truth(clip.i)]
+
+        monkeypatch.setattr(run, "VideoSource", Src)
+        monkeypatch.setattr(run, "YoloDetector", Yolo)
+        monkeypatch.setattr(run, "AsyncDetector", LateAsync)
+        caplog.set_level(logging.INFO)
+        x, y, w, h = clip.truth(0)
+        rc = run.main(
+            ["--source", "clip.mp4", "--headless", "--detector", "yolo", "--identity-guard"]
+            + ["--tracker", "kcf", "--track-scale", "0.5", "--detect-every", "5"]
+            + ["--roi", f"{x},{y},{w},{h}"]
+        )
+        assert rc == 0
+        assert "drift corrected" not in caplog.text
+        assert "target lost" not in caplog.text
+        assert "tracked=100.0%" in caplog.text
+
+
+class _MissingTracker(_LosingTracker):
+    """Reports misses (failure) from the 3rd update until it is re-initialised."""
+
+    def update(self, frame):
+        from tracker_app.objecttracker import TrackState
+
+        if self._bbox is None:
+            return TrackState.IDLE, None
+        self._n += 1
+        if len(_LosingTracker.inits) == 1 and self._n > 2:
+            self._misses = self._n - 2
+            if self._misses >= 10:
+                return TrackState.LOST, None
+            return TrackState.TRACKING, self._bbox
+        self._misses = 0
+        return TrackState.TRACKING, self._bbox
+
+    @property
+    def misses(self) -> int:
+        return getattr(self, "_misses", 0)
+
+
+class TestReseedWhileTrackerMisses:
+    def test_failing_tracker_is_reseeded_on_the_same_person(self, monkeypatch, caplog) -> None:
+        """KCF reports misses (fast move, turn): before --lost-after turns it
+        LOST, YOLO on the current frame re-seeds it on the person with the
+        target's colours (not the larger bystander)."""
+        import logging
+
+        import run
+
+        monkeypatch.setattr(run, "VideoSource", lambda *a, **k: _TwoPeopleSource())
+        monkeypatch.setattr(run, "YoloDetector", _FakeYolo)
+        monkeypatch.setattr(run, "AsyncDetector", _FakeAsync)
+        monkeypatch.setattr(run, "ObjectTracker", _MissingTracker)
+        caplog.set_level(logging.INFO)
+        x, y, w, h = _TARGET
+        rc = run.main(
+            ["--source", "clip.mp4", "--headless", "--detector", "yolo", "--identity-guard"]
+            + ["--roi", f"{x},{y},{w},{h}"]
+        )
+        assert rc == 0
+        assert _LosingTracker.inits == [_TARGET, _TARGET]
+        assert "re-seeded on the same person" in caplog.text
+        assert "target lost" not in caplog.text
