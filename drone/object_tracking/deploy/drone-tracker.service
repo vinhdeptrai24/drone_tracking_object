@@ -11,6 +11,13 @@ Group=admin
 WorkingDirectory=/home/admin/drone/drone/object_tracking
 Environment=PYTHONUNBUFFERED=1
 
+# Many USB webcams halve their frame rate in dim light ("dynamic framerate":
+# exposure up to ~67 ms, ~8 fps, motion blur) and KCF then loses a person who
+# moves quickly.  Keep the camera at its set rate; the image gets darker
+# instead.  The leading '-' ignores cameras that lack this control.  The
+# setting is lost when the camera is replugged; this runs on every restart.
+ExecStartPre=-/usr/bin/v4l2-ctl -d /dev/video0 -c exposure_dynamic_framerate=0
+
 # Bench configuration as deployed on the Pi 4 (report section 4.10/4.11):
 # YOLOv8n at imgsz 160 every 5 frames, KCF on a half-size frame, identity
 # guard, MJPEG control page on :8080 (--udp-port 0 disables H.264).

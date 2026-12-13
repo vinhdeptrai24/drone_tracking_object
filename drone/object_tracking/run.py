@@ -448,9 +448,13 @@ def main(argv=None) -> int:
         return 2
 
     stop_event = threading.Event()
+    stop_signals: list[int] = []
 
     def _handle_signal(signum, _frame) -> None:
-        logger.info("received signal %d — stopping cleanly", signum)
+        # No logging here: writing to stderr from a signal handler while the
+        # main thread is writing raises "reentrant call" (seen on the Pi at
+        # systemctl restart).  The signal is logged after the loop.
+        stop_signals.append(signum)
         stop_event.set()
 
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -647,6 +651,9 @@ def main(argv=None) -> int:
             if frame_idx > 0:
                 ok, frame = source.read()
                 if not ok or frame is None:
+                    if stop_event.is_set():
+                        # the signal interrupted the read: a stop, not a camera fault
+                        break
                     if source.is_live:
                         # A live camera stopped delivering frames (unplugged,
                         # USB reset).  Exit non-zero so that systemd's
@@ -1123,6 +1130,8 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if stop_signals:
+            logger.info("received signal %d — stopped cleanly", stop_signals[0])
         logger.info("summary: %s", stats.summary())
         if rec:
             logger.info(
