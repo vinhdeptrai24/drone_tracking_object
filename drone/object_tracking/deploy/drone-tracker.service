@@ -1,38 +1,46 @@
 [Unit]
 Description=Drone object tracker (Raspberry Pi companion computer)
-Documentation=file:///home/pi/drone/object_tracking/README.md
+Documentation=file:///home/admin/drone/drone/object_tracking/README.md
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=pi
-Group=pi
-WorkingDirectory=/home/pi/drone/object_tracking
+User=admin
+Group=admin
+WorkingDirectory=/home/admin/drone/drone/object_tracking
 Environment=PYTHONUNBUFFERED=1
 
-# EDIT: LAN address of the operator laptop that receives the H.264/RTP video.
-Environment=TRACKER_UDP_HOST=192.168.1.50
-Environment=TRACKER_UDP_PORT=5600
-
-# --auto-acquire is required in headless mode (no mouse to click a target).
+# Bench configuration as deployed on the Pi 4 (report section 4.10/4.11):
+# YOLOv8n at imgsz 160 every 5 frames, KCF on a half-size frame, identity
+# guard, MJPEG control page on :8080 (--udp-port 0 disables H.264).
+# The operator picks the target by clicking on the page.  Do NOT add
+# --auto-acquire: it locks onto the largest person without asking.
+#
+# To fly (only after the pre-flight checklist passes), add to ExecStart:
+#     --mavlink /dev/ttyACM0 --enable-control --record /home/admin/drone/runs
+# and set a secret token, then open http://<PI_IP>:8080/?token=<secret>
+# (run.py refuses --enable-control on the web page without a token):
+#Environment=TRACKER_WEB_TOKEN=change-me
 # --enable-control only permits transmission; the FC still drops every setpoint
 # unless the vehicle is armed and in GUIDED.
-# Video is H.264 over RTP/UDP; --stream-port is the HTTP control UI only.
-ExecStart=/home/pi/drone/object_tracking/.venv/bin/python run.py \
-    --source /dev/video0 \
-    --detector yolo \
-    --identity-guard \
-    --tracker kcf \
+ExecStart=/home/admin/drone/drone/object_tracking/env/bin/python run.py \
+    --source 0 \
     --headless \
-    --auto-acquire \
+    --detector yolo \
+    --model yolov8n.pt \
+    --conf 0.35 \
+    --imgsz 160 \
+    --tracker kcf \
+    --track-scale 0.5 \
+    --detect-every 5 \
+    --identity-guard \
     --stream-port 8080 \
-    --udp-host ${TRACKER_UDP_HOST} \
-    --udp-port ${TRACKER_UDP_PORT} \
-    --mavlink /dev/ttyACM0 \
-    --enable-control \
-    --record /home/pi/drone/object_tracking/runs
+    --udp-port 0
+ExecStop=/bin/kill -TERM $MAINPID
 
+# A live camera that stops delivering frames exits with code 1, so this also
+# restarts the tracker after the camera is unplugged or the USB link resets.
 Restart=on-failure
 RestartSec=5
 

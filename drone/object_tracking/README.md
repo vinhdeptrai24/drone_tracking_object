@@ -148,17 +148,22 @@ to browse mode.
 
 ```bash
 python run.py \
-    --source /dev/video0 \
-    --detector yolo --identity-guard --tracker kcf \
-    --headless --auto-acquire \
-    --stream-port 8080 \
-    --udp-host <LAPTOP_IP> --udp-port 5600 \
-    --mavlink /dev/ttyACM0
+    --source 0 \
+    --detector yolo --imgsz 160 --detect-every 5 \
+    --identity-guard --tracker kcf --track-scale 0.5 \
+    --headless --stream-port 8080 --udp-port 0 \
+    --mavlink /dev/ttyACM0 --web-token <SECRET>
 ```
 
-`--auto-acquire` is required in headless mode: there is no mouse, so without it
-the application waits forever in browse mode. It starts on the largest
-detection and re-acquires automatically after a loss.
+The operator opens `http://<PI_IP>:8080/?token=<SECRET>` and clicks the person
+to follow. When the target is lost the drone hovers and waits for a new click;
+it never switches to another person by itself. `--web-token` (or the
+`TRACKER_WEB_TOKEN` environment variable) protects `POST /click` and
+`POST /reset`; it is mandatory together with `--enable-control`.
+
+`--auto-acquire` instead starts on the largest detection and re-acquires after
+a loss (preferring the person whose colours match the lost target). Keep it off
+for the first flights.
 
 Add `--enable-control` to actually transmit MAVLink setpoints. Without it the
 link runs in **dry-run** mode: commands are logged but never sent.
@@ -398,7 +403,8 @@ python -m py_compile run.py tracker_app/*.py tools/*.py
 | `permission denied` on camera | User not in `video` group | `sudo usermod -aG video $USER`, re-login |
 | `permission denied` on `/dev/ttyACM0` | User not in `dialout` group | `sudo usermod -aG dialout $USER`, re-login |
 | Low FPS | Camera using YUYV instead of MJPG | Keep `--fourcc MJPG`; use `--tracker kcf` |
-| Headless mode never tracks | No `--auto-acquire` and no `--roi` | Add `--auto-acquire` |
+| Headless mode never tracks | Nobody selected a target | Click a person on `http://<PI_IP>:8080/?token=...` |
+| Clicks on the web page do nothing | Missing or wrong `?token=` | Open the page with the token given to `--web-token` |
 | `Unable to configure stream` | Camera busy | `pgrep -af python`, stop the other process |
 | `pymavlink is not installed` | Wrong interpreter | Use `.venv/bin/python` |
 | `ModuleNotFoundError: No module named 'ultralytics'` | Running the system Python, not the venv | `.venv/bin/python run.py ...` or `source .venv/bin/activate` |
@@ -422,7 +428,7 @@ python -m py_compile run.py tracker_app/*.py tools/*.py
 - No ACK/telemetry and no link-quality monitoring: the Pi cannot prove a
   setpoint was accepted. The heartbeat cache only proves the FC is alive.
 - `--detect-every` throttles YOLO in browse/tracking mode, but a target-loss
-  re-acquire always submits a frame immediately.
+  re-acquire (`--auto-acquire` only) always submits a frame immediately.
 - Video is best-effort UDP: frames are dropped when the encoder falls behind
   (two-slot queue) and there is no RTP retransmission; keyframes repeat every
   second so a receiver can recover.

@@ -28,6 +28,7 @@ so normalised click coordinates map exactly onto the RTP video frame.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import queue
@@ -35,6 +36,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
@@ -133,6 +135,15 @@ _HTML = """<!doctype html>
 </details>
 
 <script>
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+let authFail = false;
+function post(path, body) {
+  const h = {'X-Token': TOKEN};
+  if (body !== undefined) h['Content-Type'] = 'application/json';
+  fetch(path, {method: 'POST', headers: h,
+               body: body === undefined ? undefined : JSON.stringify(body)})
+    .then(r => { authFail = (r.status === 403); });
+}
 const pad      = document.getElementById('pad');
 const ripple   = document.getElementById('ripple');
 const statusEl = document.getElementById('status');
@@ -155,15 +166,11 @@ pad.addEventListener('click', function (e) {
   ripple.style.animation = '';
   setTimeout(() => { ripple.style.display = 'none'; }, 600);
 
-  fetch('/click', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({x: xn, y: yn})
-  });
+  post('/click', {x: xn, y: yn});
 });
 
 function doReset() {
-  fetch('/reset', {method: 'POST'});
+  post('/reset');
 }
 
 function pollStatus() {
@@ -171,7 +178,8 @@ function pollStatus() {
     .then(r => r.json())
     .then(d => {
       const s = d.state || 'BROWSE';
-      statusEl.textContent = s + ' — ' + (d.fps || 0).toFixed(1) + ' fps';
+      statusEl.textContent = s + ' — ' + (d.fps || 0).toFixed(1) + ' fps' +
+        (authFail ? ' — wrong or missing ?token= in the URL' : '');
       statusEl.className = s;
 
       const w = d.width || 0, h = d.height || 0;
@@ -249,6 +257,15 @@ _HTML_MJPEG = """<!doctype html>
 </div>
 <div id="hint">Click on a person to track &nbsp;|&nbsp; Reset to go back to browse</div>
 <script>
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+let authFail = false;
+function post(path, body) {
+  const h = {'X-Token': TOKEN};
+  if (body !== undefined) h['Content-Type'] = 'application/json';
+  fetch(path, {method: 'POST', headers: h,
+               body: body === undefined ? undefined : JSON.stringify(body)})
+    .then(r => { authFail = (r.status === 403); });
+}
 const img = document.getElementById('stream');
 const ripple = document.getElementById('ripple');
 const statusEl = document.getElementById('status');
@@ -261,16 +278,16 @@ img.addEventListener('click', function(e) {
   ripple.style.display = 'block';
   ripple.style.animation = 'none'; void ripple.offsetWidth; ripple.style.animation = '';
   setTimeout(()=>{ ripple.style.display='none'; }, 600);
-  fetch('/click', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({x:xn, y:yn})});
+  post('/click', {x:xn, y:yn});
 });
 
-function doReset() { fetch('/reset', {method:'POST'}); }
+function doReset() { post('/reset'); }
 
 function pollStatus() {
   fetch('/status').then(r=>r.json()).then(d=>{
     const s = d.state||'BROWSE';
-    statusEl.textContent = s+' — '+(d.fps||0).toFixed(1)+' fps';
+    statusEl.textContent = s+' — '+(d.fps||0).toFixed(1)+' fps' +
+      (authFail ? ' — wrong or missing ?token= in the URL' : '');
     statusEl.className = s;
   }).catch(()=>{});
 }
@@ -301,6 +318,11 @@ class VideoStreamer:
         first), or ``x264`` (software only).
     key_int_max:
         Maximum distance between IDR frames (lower = faster join/recovery).
+    token:
+        When set, ``POST /click`` and ``POST /reset`` must carry it in the
+        ``X-Token`` header (the page reads it from ``?token=`` in its URL);
+        other requests get 403.  Viewing (``/``, ``/status``, ``/stream``)
+        stays open.
     """
 
     def __init__(
@@ -312,7 +334,9 @@ class VideoStreamer:
         fps: int = 30,
         encoder: str = "auto",
         key_int_max: int = 30,
+        token: str = "",
     ) -> None:
+        self.token = token or ""
         self.http_port = int(http_port or 0)
         self.udp_host = udp_host
         self.udp_port = int(udp_port or 0)
@@ -663,11 +687,12 @@ class VideoStreamer:
                 pass
 
             def do_GET(self):
-                if self.path == "/":
+                path = urlsplit(self.path).path
+                if path == "/":
                     self._html()
-                elif self.path == "/status":
+                elif path == "/status":
                     self._status_json()
-                elif self.path == "/stream":
+                elif path == "/stream":
                     if streamer._mjpeg_active:
                         self._mjpeg()
                     else:
@@ -681,10 +706,23 @@ class VideoStreamer:
                     self.send_response(404)
                     self.end_headers()
 
+            def _authorized(self) -> bool:
+                if not streamer.token:
+                    return True
+                given = self.headers.get("X-Token", "")
+                if not given:
+                    given = parse_qs(urlsplit(self.path).query).get("token", [""])[0]
+                return hmac.compare_digest(given.encode(), streamer.token.encode())
+
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0) or 0)
                 body = self.rfile.read(length) if length else b""
-                if self.path == "/click":
+                path = urlsplit(self.path).path
+                if path in ("/click", "/reset") and not self._authorized():
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if path == "/click":
                     try:
                         data = json.loads(body)
                         xn = float(data["x"])
@@ -698,7 +736,7 @@ class VideoStreamer:
                         pass
                     self.send_response(204)
                     self.end_headers()
-                elif self.path == "/reset":
+                elif path == "/reset":
                     streamer._reset_flag.set()
                     self.send_response(204)
                     self.end_headers()
@@ -752,6 +790,15 @@ class VideoStreamer:
         )
         self._http_thread.start()
         logger.info("control: http://<PI_IP>:%d  (click / reset / status)", self.http_port)
+        if self.token:
+            logger.info(
+                "         click/reset need the token: open http://<PI_IP>:%d/?token=...",
+                self.http_port,
+            )
+        else:
+            logger.warning(
+                "         web control has no token: anyone on the network can click/reset"
+            )
         if self.udp_port:
             logger.info("         video is separate: %s (H.264/RTP)", self._status["udp"])
 

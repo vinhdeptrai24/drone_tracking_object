@@ -383,6 +383,29 @@ class IdentityGuard:
         )
         return GuardResult(GuardStatus.CORRECTED, correct_box, best_appear_val, note)
 
+    def best_match(self, frame, detections: list[BBox]) -> BBox | None:
+        """Return the detection that clearly looks like the registered target.
+
+        Used to re-acquire after a loss: the best colour similarity must reach
+        ``correction_thresh``, beat the runner-up by ``appear_margin`` and have
+        a plausible size.  Returns ``None`` when no detection qualifies, so the
+        caller never switches to a different person by default.  Does not
+        change the guard's state.
+        """
+        if self._ref_hist is None or not detections:
+            return None
+        scores = [_hist_sim(self._ref_hist, _color_hist(frame, d)) for d in detections]
+        j = int(np.argmax(scores))
+        if scores[j] < self.correction_thresh:
+            return None
+        if len(scores) > 1 and scores[j] - sorted(scores, reverse=True)[1] < self.appear_margin:
+            return None
+        ref_area = self._ref_wh[0] * self._ref_wh[1]
+        det_area = detections[j][2] * detections[j][3]
+        if ref_area <= 0 or det_area <= 0 or not (0.2 <= det_area / ref_area <= 5.0):
+            return None
+        return detections[j]
+
     @property
     def last_good_box(self) -> BBox | None:
         return self._last_good_box

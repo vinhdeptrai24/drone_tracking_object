@@ -47,7 +47,8 @@ class VideoSource:
             target = int(self.source)
         else:
             target = self.source
-            if not self.source.startswith(("rtsp://", "http://", "https://")):
+            # /dev/videoN is a V4L2 camera, not a file
+            if not self.source.startswith(("rtsp://", "http://", "https://", "/dev/video")):
                 self.is_live = False
 
         # DirectShow backend on Windows gives much better USB camera FPS
@@ -97,7 +98,8 @@ class VideoSource:
             frame = self._picam.capture_array()
             if frame is None:
                 return False, None
-            return True, cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            # Picamera2 "RGB888" is already stored as B, G, R — what OpenCV expects
+            return True, frame
         assert self.cap is not None
         return self.cap.read()
 

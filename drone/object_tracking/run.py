@@ -155,8 +155,9 @@ def parse_args(argv=None):
     trk.add_argument(
         "--auto-acquire",
         action="store_true",
-        help="when no --roi is given, start on the largest detection "
-        "(required for headless operation; no mouse is available)",
+        help="when no --roi is given, start on the largest detection and re-acquire "
+        "after a loss (prefers the same colours). Without it the operator selects by "
+        "click (window or web page) and a lost target means hover + select again",
     )
     trk.add_argument("--detector", default="none", choices=["none", "yolo"])
     trk.add_argument("--model", default="yolov8n.pt")
@@ -233,6 +234,12 @@ def parse_args(argv=None):
         type=int,
         default=0,
         help="HTTP control UI / click / reset / status port (e.g. 8080); 0 = disabled",
+    )
+    out.add_argument(
+        "--web-token",
+        default=os.environ.get("TRACKER_WEB_TOKEN", ""),
+        help="access token for POST /click and /reset; open http://<PI_IP>:PORT/?token=... "
+        "(default: $TRACKER_WEB_TOKEN). Required with --enable-control",
     )
     out.add_argument(
         "--udp-host",
@@ -423,6 +430,10 @@ def main(argv=None) -> int:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     args = parse_args(argv)
+    if args.enable_control and args.stream_port and not args.web_token:
+        # Anyone on the Wi-Fi could otherwise pick the person the drone follows.
+        logger.error("--enable-control with --stream-port needs --web-token (or TRACKER_WEB_TOKEN)")
+        return 2
 
     stop_event = threading.Event()
 
@@ -534,6 +545,7 @@ def main(argv=None) -> int:
                 bitrate_kbps=args.stream_bitrate,
                 fps=args.fps,
                 encoder=args.stream_encoder,
+                token=args.web_token,
             )
             streamer.start()
 
@@ -570,6 +582,7 @@ def main(argv=None) -> int:
         if bbox:
             tracker.init(small, _scale_box(bbox, scale))
             browse_mode = False
+            guidance.set_target_reference(bbox, frame)
             if guard:
                 guard.register(frame, bbox)
             if not args.no_kalman:
@@ -694,7 +707,7 @@ def main(argv=None) -> int:
                     hit = max(cached_detections, key=lambda b: b[2] * b[3])
                     tracker.init(small, _scale_box(hit, scale))
                     browse_mode = False
-                    guidance.reset()
+                    guidance.set_target_reference(hit, frame)
                     if guard:
                         guard.register(frame, hit)
                     if not args.no_kalman:
@@ -779,6 +792,8 @@ def main(argv=None) -> int:
                 elif gresult.status is GuardStatus.LOST:
                     # gave up after too many uncertain frames — command immediate hover!
                     logger.info("[guard] %s", gresult.note)
+                    logger.info("target lost — hovering, select a target again")
+                    stats.note_lost()
                     tracker.reset()
                     guard.reset()
                     guidance.reset()
@@ -790,22 +805,39 @@ def main(argv=None) -> int:
                         cached_detections = []
                     continue
 
-            # auto re-acquire when LOST (only if not in browse mode)
-            if state is TrackState.LOST and detector is not None and now - last_detect_try > 0.5:
+            # ── target lost ───────────────────────────────────────────────
+            # Manual selection (default): hover and wait for the operator to
+            # select again — never switch to another person on our own.
+            # --auto-acquire: re-acquire, preferring the person whose colours
+            # match the lost target, otherwise the largest detection.
+            if (
+                state is TrackState.LOST
+                and detector is not None
+                and (not args.auto_acquire or now - last_detect_try > 0.5)
+            ):
                 last_detect_try = now
-                boxes = detector.submit(frame)
-                found = max(boxes, key=lambda b: b[2] * b[3]) if boxes else None
+                stats.note_lost()
+                found = None
+                if args.auto_acquire:
+                    boxes = detector.submit(frame)
+                    if guard is not None:
+                        found = guard.best_match(frame, boxes)
+                    if found is not None:
+                        logger.info("re-acquired the same target at %s", found)
+                    elif boxes:
+                        found = max(boxes, key=lambda b: b[2] * b[3])
+                        guidance.set_target_reference(found, frame)
+                        logger.info("re-acquired the largest person at %s", found)
                 if found:
                     tracker.init(small, _scale_box(found, scale))
                     state, box = TrackState.TRACKING, found
-                    guidance.reset()
                     if guard:
                         guard.register(frame, found)
                     if not args.no_kalman:
                         kf = KalmanBoxTracker(found, dt=1.0 / max(1, args.fps))
                         last_wh = (found[2], found[3])
                 else:
-                    # no detection → command hover and go back to browse mode
+                    # manual mode, or nothing to re-acquire → hover, back to browse mode
                     tracker.reset()
                     guidance.reset()
                     if guard:
@@ -815,7 +847,7 @@ def main(argv=None) -> int:
                         link.send(0.0, 0.0)
                     browse_mode = True
                     cached_detections = []
-                    logger.info("target lost — back to browse mode")
+                    logger.info("target lost — hovering, select a target again")
                     continue
 
             # ── Kalman filter: smooth box, predict during brief occlusion ──

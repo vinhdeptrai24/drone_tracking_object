@@ -257,17 +257,22 @@ journalctl -u drone-tracker -f
 The unit runs:
 
 ```bash
-run.py --source /dev/video0 --detector yolo --identity-guard --tracker kcf \
-    --headless --auto-acquire --stream-port 8080 \
-    --udp-host 192.168.1.50 --udp-port 5600 \
-    --mavlink /dev/ttyACM0 --enable-control --record runs/
+run.py --source 0 --headless --detector yolo --model yolov8n.pt --conf 0.35 \
+    --imgsz 160 --tracker kcf --track-scale 0.5 --detect-every 5 \
+    --identity-guard --stream-port 8080 --udp-port 0
 ```
 
-Set `--udp-host` to the operator laptop's LAN address (edit the unit, or pass
-it via the environment if you adapt `ExecStart`).
+This is the bench configuration deployed on the Pi: no MAVLink yet. The
+operator selects the target by clicking on `http://<PI_IP>:8080`. To fly, add
+`--mavlink /dev/ttyACM0 --enable-control` and a token (`--web-token` or
+`Environment=TRACKER_WEB_TOKEN=...` in the unit), then open
+`http://<PI_IP>:8080/?token=<SECRET>`; `run.py` refuses `--enable-control`
+with the web page enabled but no token.
 
-`--auto-acquire` is mandatory in headless mode. Without it, browse mode waits
-for a mouse click that can never arrive.
+Do not add `--auto-acquire`: it locks onto the largest person without asking.
+
+A live camera that stops delivering frames makes `run.py` exit with code 1, so
+`Restart=on-failure` restarts the service after `RestartSec=5`.
 
 `--enable-control` only allows transmission; the FC still drops every command
 unless it is armed and in GUIDED.
@@ -371,7 +376,7 @@ encode after the hardware-encoder fallback): the synthetic-clip loop ran at
 | `permission denied` on camera | Missing `video` group | `sudo usermod -aG video $USER`, re-login |
 | `permission denied` on `/dev/ttyACM0` | Missing `dialout` group | `sudo usermod -aG dialout $USER`, re-login |
 | Low FPS | YUYV instead of MJPG | Keep `--fourcc MJPG`; use KCF |
-| Headless never tracks | No `--auto-acquire` / no `--roi` | Add `--auto-acquire` |
+| Headless never tracks | Nobody selected a target | Click a person on `http://<PI_IP>:8080/?token=...` |
 | `Unable to configure stream` | Camera busy | `pgrep -af python`, stop the other process |
 | Service restarts in a loop | Missing venv or wrong `WorkingDirectory` | `journalctl -u drone-tracker -n 50` |
 | No commands sent | Dry-run, disarmed, or not GUIDED | Check `--enable-control`, arm state, CH6 |

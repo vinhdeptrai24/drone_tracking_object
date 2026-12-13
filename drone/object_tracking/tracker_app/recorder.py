@@ -85,6 +85,13 @@ class Stats:
             self.lost_events += 1
         self._prev_state = state
 
+    def note_lost(self) -> None:
+        """Count a target loss that is handled before ``add`` sees a LOST frame
+        (run.py goes straight back to browse mode)."""
+        if self._prev_state != "LOST":
+            self.lost_events += 1
+        self._prev_state = "LOST"
+
     def summary(self) -> str:
         dur = max(1e-6, time.time() - self.t0)
         pct = 100.0 * self.tracked / max(1, self.frames)

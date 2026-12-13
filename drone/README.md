@@ -56,10 +56,12 @@ python3 -m venv --system-site-packages .venv
 # Offline check (no camera, no FC)
 .venv/bin/python tools/selftest.py      # RESULT: PASS
 
-# Headless tracking, dry-run MAVLink, H.264 video to the laptop
-.venv/bin/python run.py --source /dev/video0 --detector yolo \
-    --identity-guard --tracker kcf --headless --auto-acquire \
-    --stream-port 8080 --udp-host <LAPTOP_IP> --udp-port 5600 \
+# Headless tracking, dry-run MAVLink, H.264 video to the laptop;
+# pick the target by clicking on http://<PI_IP>:8080/?token=<SECRET>
+.venv/bin/python run.py --source 0 --detector yolo \
+    --identity-guard --tracker kcf --headless \
+    --stream-port 8080 --web-token <SECRET> \
+    --udp-host <LAPTOP_IP> --udp-port 5600 \
     --mavlink /dev/ttyACM0
 ```
 

@@ -403,3 +403,187 @@ class TestRunpyExitCode:
             ]
         )
         assert rc == expected
+
+
+# ──────────────────────────────── 6. target loss, web token, camera paths ───
+_TARGET = (100, 150, 60, 140)  # red person, selected by the operator
+_OTHER = (400, 100, 120, 300)  # larger blue person
+
+
+class _TwoPeopleSource(_FakeSource):
+    """A video file with a red target and a larger blue bystander."""
+
+    def __init__(self, frames: int = 20) -> None:
+        super().__init__(live=False, frames=frames)
+        self._frame[:] = 90
+        x, y, w, h = _TARGET
+        self._frame[y : y + h, x : x + w] = (30, 30, 210)
+        x, y, w, h = _OTHER
+        self._frame[y : y + h, x : x + w] = (210, 60, 30)
+
+
+class _FakeYolo:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def detect(self, frame) -> list:
+        return [_TARGET, _OTHER]
+
+    def largest(self, frame):
+        return _OTHER
+
+
+class _FakeAsync:
+    def __init__(self, det) -> None:
+        self._det = det
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def submit(self, frame) -> list:
+        return self._det.detect(frame)
+
+    def latest(self) -> list:
+        return self._det.detect(None)
+
+
+class _LosingTracker:
+    """Tracks the first selection for 3 frames, then reports LOST; any later
+    selection keeps tracking.  Records every init() box."""
+
+    inits: list = []
+
+    def __init__(self, kind: str = "kcf", lost_after: int = 10) -> None:
+        self._bbox = None
+        self._n = 0
+        _LosingTracker.inits = []
+
+    def init(self, frame, bbox) -> None:
+        self._bbox = tuple(bbox)
+        self._n = 0
+        _LosingTracker.inits.append(tuple(bbox))
+
+    def update(self, frame):
+        from tracker_app.objecttracker import TrackState
+
+        if self._bbox is None:
+            return TrackState.IDLE, None
+        self._n += 1
+        if len(_LosingTracker.inits) == 1 and self._n > 3:
+            return TrackState.LOST, None
+        return TrackState.TRACKING, self._bbox
+
+    @property
+    def bbox(self):
+        return self._bbox
+
+    @property
+    def misses(self) -> int:
+        return 0
+
+    def reset(self) -> None:
+        self._bbox = None
+
+
+class TestTargetLossAndWebControl:
+    def _run(self, monkeypatch, caplog, extra: list[str]) -> int:
+        import logging
+
+        import run
+
+        monkeypatch.setattr(run, "VideoSource", lambda *a, **k: _TwoPeopleSource())
+        monkeypatch.setattr(run, "YoloDetector", _FakeYolo)
+        monkeypatch.setattr(run, "AsyncDetector", _FakeAsync)
+        monkeypatch.setattr(run, "ObjectTracker", _LosingTracker)
+        caplog.set_level(logging.INFO)
+        x, y, w, h = _TARGET
+        return run.main(
+            ["--source", "clip.mp4", "--headless", "--detector", "yolo", "--identity-guard"]
+            + ["--roi", f"{x},{y},{w},{h}", "--max-seconds", "10"]
+            + extra
+        )
+
+    def test_manual_selection_never_switches_person_after_loss(self, monkeypatch, caplog) -> None:
+        """Default (no --auto-acquire): a lost target means hover + wait for a
+        click.  The old code jumped to the largest person on its own."""
+        assert self._run(monkeypatch, caplog, []) == 0
+        assert _LosingTracker.inits == [_TARGET]  # never re-initialised
+        assert "target lost — hovering, select a target again" in caplog.text
+        assert "lost_events=1" in caplog.text  # the loss is now counted
+
+    def test_auto_acquire_prefers_the_same_colours_over_the_largest(
+        self, monkeypatch, caplog
+    ) -> None:
+        assert self._run(monkeypatch, caplog, ["--auto-acquire"]) == 0
+        assert _LosingTracker.inits == [_TARGET, _TARGET]  # not the larger _OTHER
+        assert "re-acquired the same target" in caplog.text
+
+    def test_best_match_refuses_ambiguous_or_different_people(self) -> None:
+        frame = _TwoPeopleSource()._frame
+        guard = IdentityGuard()
+        guard.register(frame, _TARGET)
+        assert guard.best_match(frame, [_TARGET, _OTHER]) == _TARGET
+        assert guard.best_match(frame, [_OTHER]) is None  # different colours
+        twin = (250, 150, 60, 140)
+        frame2 = frame.copy()
+        frame2[150:290, 250:310] = (30, 30, 210)  # a second red person
+        assert guard.best_match(frame2, [_TARGET, twin]) is None  # ambiguous
+
+    def test_enable_control_with_web_page_requires_a_token(self, monkeypatch) -> None:
+        import run
+
+        monkeypatch.delenv("TRACKER_WEB_TOKEN", raising=False)
+        rc = run.main(["--source", "0", "--stream-port", "8099", "--enable-control"])
+        assert rc == 2
+
+    def test_web_click_and_reset_need_the_token(self) -> None:
+        import json
+        import socket
+        import urllib.error
+        import urllib.request
+
+        from tracker_app.streamer import VideoStreamer
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        st = VideoStreamer(http_port=port, udp_port=0, token="s3cret")
+        st.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+
+            def post(path: str, token: str | None) -> int:
+                req = urllib.request.Request(
+                    base + path, data=json.dumps({"x": 0.5, "y": 0.5}).encode(), method="POST"
+                )
+                req.add_header("Content-Type", "application/json")
+                if token is not None:
+                    req.add_header("X-Token", token)
+                try:
+                    return urllib.request.urlopen(req, timeout=5).status
+                except urllib.error.HTTPError as exc:
+                    return exc.code
+
+            assert post("/click", None) == 403
+            assert post("/click", "wrong") == 403
+            assert post("/reset", None) == 403
+            assert st.get_click() is None and not st.check_reset()
+            assert post("/click", "s3cret") == 204
+            assert st.get_click() == (0.5, 0.5)
+            assert post("/reset", "s3cret") == 204
+            assert st.check_reset()
+            # the page itself still loads with ?token= in the URL
+            assert urllib.request.urlopen(base + "/?token=s3cret", timeout=5).status == 200
+        finally:
+            st.stop()
+
+    def test_dev_video_path_is_a_live_camera(self) -> None:
+        from tracker_app.camera import VideoSource
+
+        src = VideoSource("/dev/video99", 640, 480, 30, "MJPG")
+        with pytest.raises(RuntimeError):
+            src.open()  # no such device here; only the classification matters
+        assert src.is_live is True

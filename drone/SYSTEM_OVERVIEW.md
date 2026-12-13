@@ -340,8 +340,9 @@ sequenceDiagram
    requested 30 fps).
 2. **Detect** — in browse mode, YOLOv8n finds person boxes in a background
    thread; the main loop consumes the latest completed result without blocking.
-3. **Select / acquire** — operator click (GUI), `--roi`, or `--auto-acquire`
-   (largest detection; required for headless).
+3. **Select / acquire** — operator click (OpenCV window or the web page, which
+   needs `?token=` when `--web-token` is set), `--roi`, or `--auto-acquire`
+   (largest detection; off by default).
 4. **Track** — CSRT (default) or KCF/MIL updates the box every frame.
 5. **Verify identity** — every 5 frames the identity guard compares the track
    with YOLO detections using IoU + HSV appearance and the Hungarian
@@ -364,8 +365,9 @@ sequenceDiagram
 BROWSE --(click / --roi / auto-acquire)--> TRACKING
 TRACKING --(tracker misses >= lost_after)--> LOST
 TRACKING --(identity guard LOST)-----------> BROWSE
-LOST --(detector finds a target)-----------> TRACKING
-LOST --(no detection)----------------------> BROWSE
+LOST --(default: manual selection)---------> BROWSE (hover, wait for a click)
+LOST --(--auto-acquire, detection found)---> TRACKING (same colours preferred)
+LOST --(--auto-acquire, no detection)------> BROWSE
 TRACKING/BROWSE --(r key)------------------> BROWSE / idle
 ```
 
@@ -381,7 +383,7 @@ flowchart TD
     B -- "yes" --> F["Tracker update"]
     F --> G{"Track OK?"}
     G -- "no" --> H["Kalman predict<br/>LOST after N frames"]
-    H --> I{"Re-detect?"}
+    H --> I{"--auto-acquire and<br/>a detection?"}
     I -- "yes" --> E
     I -- "no" --> C
     G -- "yes" --> J["Identity guard<br/>every 5 frames"]
@@ -441,7 +443,7 @@ CH6 selects the ArduPilot flight-mode slot:
 | Provision the Pi SD card (headless flash + repo payload) | `object_tracking/tools/flash_sd.sh` |
 | Restore parameters | `fc-backup/params/params-final-4.7.3.param` |
 | Install the Pi application | `object_tracking/PI_SETUP.md` |
-| Run headless with tracking | `object_tracking/README.md` (`--auto-acquire`) |
+| Run headless with tracking | `object_tracking/README.md` (web click + `--web-token`) |
 | Offline self-test | `object_tracking/tools/selftest.py` |
 | Pre-flight checks | `object_tracking/tools/preflight.py` |
 | FC artifact integrity | `python3 fc-backup/tools/verify_artifacts.py` |
@@ -469,8 +471,9 @@ Paths in this table are relative to `drone/`.
   simulator's §4.3 contract validation stays silent for well-formed traffic.
 - `ruff check` and `ruff format --check` are clean.
 - All Python files compile.
-- Headless operation requires `--auto-acquire`; without it, browse mode waits
-  for a mouse click that can never arrive.
+- Headless operation selects the target through the web page
+  (`http://<PI_IP>:8080/?token=...`); `--auto-acquire` is optional and off by
+  default, so a lost target means hover and wait for a new click.
 - End-to-end smoke test against `tools/mavlink_sim.py` over TCP showed
   10 Hz setpoints, proportional yaw/forward output, and a final zero-velocity
   command on shutdown; this scenario is now automated as the
