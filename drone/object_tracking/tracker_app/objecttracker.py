@@ -79,9 +79,19 @@ def select_roi_interactive(frame, window: str = "select target") -> BBox | None:
 
 
 class ObjectTracker:
-    def __init__(self, kind: str = "csrt", lost_after: int = 10) -> None:
+    def __init__(self, kind: str = "csrt", lost_after: int = 10, max_side: int = 0) -> None:
         self.kind = kind
         self.lost_after = lost_after
+        # KCF/CSRT work on a window ~2.5x the target, so their cost grows with
+        # the box, and KCF's FFT is slow for awkward sizes (Pi 4: 181x234 took
+        # 208 ms, 43x100 31 ms, 48x96 26 ms, 64x128 11 ms).  With max_side > 0
+        # the tracker sees the frame shrunk so the box's longer side is at
+        # most max_side, and the box it tracks is rounded to multiples of 8.
+        # Boxes are returned in the caller's coordinates with the selected
+        # size (the correlation trackers do not change the size anyway).
+        self.max_side = max(0, int(max_side))
+        self._k = 1.0
+        self._wh = (0, 0)
         self._tracker = None
         self._bbox: BBox | None = None
         self._misses = 0
@@ -95,7 +105,10 @@ class ObjectTracker:
         self._tracker = _make_tracker(self.kind)
         self.generation += 1
         self._bbox = clamp_bbox(bbox, frame.shape[1], frame.shape[0])
-        self._tracker.init(frame, self._bbox)
+        side = max(self._bbox[2], self._bbox[3])
+        self._k = min(1.0, self.max_side / side) if self.max_side else 1.0
+        self._wh = self._bbox[2:]
+        self._tracker.init(self._work(frame), self._to_work(self._bbox))
         self._misses = 0
         self.state = TrackState.TRACKING
 
@@ -104,8 +117,14 @@ class ObjectTracker:
         if self._tracker is None or self._bbox is None:
             return TrackState.IDLE, None
 
-        ok, box = self._tracker.update(frame)
+        ok, box = self._tracker.update(self._work(frame))
         if ok:
+            if self.max_side:
+                # map the centre back and keep the selected size
+                cx = (box[0] + box[2] / 2) / self._k
+                cy = (box[1] + box[3] / 2) / self._k
+                w, h = self._wh
+                box = (cx - w / 2, cy - h / 2, w, h)
             self._bbox = clamp_bbox(tuple(box), frame.shape[1], frame.shape[0])
             self._misses = 0
             self.state = TrackState.TRACKING
@@ -114,6 +133,25 @@ class ObjectTracker:
             if self._misses >= self.lost_after:
                 self.state = TrackState.LOST
         return self.state, (self._bbox if self.state is TrackState.TRACKING else None)
+
+    def _work(self, frame):
+        if self._k >= 1.0:
+            return frame
+        return cv2.resize(frame, None, fx=self._k, fy=self._k, interpolation=cv2.INTER_AREA)
+
+    def _to_work(self, box: BBox) -> BBox:
+        if not self.max_side:
+            return box
+        x, y, w, h = box
+        k = self._k
+        ww = max(16, int(round(w * k / 8)) * 8)
+        hh = max(16, int(round(h * k / 8)) * 8)
+        return (int(round((x + w / 2) * k - ww / 2)), int(round((y + h / 2) * k - hh / 2)), ww, hh)
+
+    @property
+    def work_scale(self) -> float:
+        """Extra downscale applied for the current target (1.0 = none)."""
+        return self._k
 
     @property
     def bbox(self) -> BBox | None:

@@ -180,6 +180,14 @@ def parse_args(argv=None):
         help="downscale frames for the tracker (0.5 = 2x faster on a Pi)",
     )
     trk.add_argument(
+        "--track-max-side",
+        type=int,
+        default=128,
+        help="shrink the tracker's frame further so the target box is at most this many "
+        "pixels on its longer side, and round the box to multiples of 8 (a person close "
+        "to the camera made KCF take ~210 ms per frame on a Pi 4); 0 = off",
+    )
+    trk.add_argument(
         "--detect-every",
         type=int,
         default=1,
@@ -497,7 +505,9 @@ def main(argv=None) -> int:
             logger.info("detector: %s  classes=%s  (async thread)", args.model, classes)
 
         # ── tracker / guidance / mavlink ──────────────────────────────────────
-        tracker = ObjectTracker(args.tracker, lost_after=args.lost_after)
+        tracker = ObjectTracker(
+            args.tracker, lost_after=args.lost_after, max_side=max(0, args.track_max_side)
+        )
         guidance = Guidance(
             GuidanceConfig(
                 deadband=args.deadband,

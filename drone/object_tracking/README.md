@@ -416,6 +416,7 @@ python -m py_compile run.py tracker_app/*.py tools/*.py
 | `video: no working H.264 encoder` | No hardware encoder and no `x264enc` | Install `gstreamer1.0-plugins-ugly`; verify `gst-inspect-1.0 x264enc` |
 | No video on laptop | Wrong `--udp-host`, firewall, port mismatch | Use laptop LAN IP, open UDP 5600, match `--udp-port` |
 | Low fps (~8) and lost targets in dim light | Webcam lowers its frame rate to expose longer (`exposure_dynamic_framerate`) | `v4l2-ctl -d /dev/video0 -c exposure_dynamic_framerate=0` (the service template does this on start) |
+| Tracking fps collapses when the person is close | KCF cost grows with the box and spikes for awkward sizes (Pi 4: 181x234 box 212 ms) | `--track-max-side 128` (default) shrinks the tracker frame and rounds the box; 0 turns it off |
 | Video lags or smears | CPU-bound encoder at high resolution/bitrate | Lower `--stream-bitrate` or capture resolution; prefer `v4l2h264enc` |
 
 ---

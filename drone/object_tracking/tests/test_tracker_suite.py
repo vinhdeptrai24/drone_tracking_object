@@ -463,7 +463,7 @@ class _LosingTracker:
 
     inits: list = []
 
-    def __init__(self, kind: str = "kcf", lost_after: int = 10) -> None:
+    def __init__(self, kind: str = "kcf", lost_after: int = 10, max_side: int = 0) -> None:
         self._bbox = None
         self._n = 0
         _LosingTracker.inits = []
@@ -790,3 +790,32 @@ class TestReseedWhileTrackerMisses:
         assert _LosingTracker.inits == [_TARGET, _TARGET]
         assert "re-seeded on the same person" in caplog.text
         assert "target lost" not in caplog.text
+
+
+class TestTrackerMaxSide:
+    def test_large_target_is_tracked_on_a_smaller_frame(self) -> None:
+        """A person close to the camera: the tracker works on a shrunk frame
+        and still returns boxes in the caller's coordinates."""
+        from tracker_app.objecttracker import ObjectTracker, TrackState
+
+        rng = np.random.default_rng(1)
+        bg = rng.integers(0, 255, (30, 40, 3), dtype=np.uint8).repeat(8, 0).repeat(8, 1)
+        full = ObjectTracker("kcf")
+        small = ObjectTracker("kcf", max_side=128)
+        for trk in (full, small):
+            trk.init(bg, (40, 10, 180, 220))
+        assert full.work_scale == 1.0 and abs(small.work_scale - 128 / 220) < 1e-6
+        for i in range(1, 6):
+            frame = np.roll(bg, 4 * i, axis=1)
+            (_, b_full), (s_small, b_small) = full.update(frame), small.update(frame)
+        assert s_small is TrackState.TRACKING and b_full[0] > 40
+        assert all(abs(p - q) <= 6 for p, q in zip(b_full, b_small))
+
+    def test_small_target_is_not_rescaled(self) -> None:
+        from tracker_app.objecttracker import ObjectTracker
+
+        frame = np.zeros((240, 320, 3), np.uint8)
+        trk = ObjectTracker("kcf", max_side=128)
+        trk.init(frame, (10, 10, 43, 90))
+        assert trk.work_scale == 1.0
+        assert trk.update(frame)[1] == (10, 10, 43, 90)  # size kept despite rounding
